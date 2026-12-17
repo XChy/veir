@@ -40,6 +40,13 @@ private def allocated (mem : MemoryState) (size : UInt64) : Option (MemoryState 
     (mem.checkAccess ⟨some 2, 1⟩ 1).isUB &&
     (mem.checkAccess ⟨some 3, last⟩ 1).isUB
 
+/- A missing object ID grants no access even at a valid address. -/
+#guard Id.run do
+  let .ok (mem, p) := MemoryState.empty.alloc 1 | return false
+  let missing := { p with object := some mem.objects.size }
+  let .ok () := mem.checkAccess missing 0 | return false
+  return (mem.load missing 1).isUB && (mem.llvmStore missing (.int 8 (.val 1))).isUB
+
 /- Two pointers can have identical bits and different access rights. -/
 #guard Id.run do
   let .ok (mem, p) := MemoryState.empty.alloc 4 | return false

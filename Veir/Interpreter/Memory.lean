@@ -149,7 +149,7 @@ def MemoryState.checkAccess (mem : MemoryState) (p : Pointer) (size : UInt64) : 
     if mem.objects.any (·.holds p.address size.toNat) then return ()
     Interp.ub none
 
-  let some obj := mem.getObject? p | Interp.fail none
+  let some obj := mem.getObject? p | Interp.ub none
 
   -- The `size` bytes must lie inside the object.
   if obj.holds p.address size.toNat then return ()
