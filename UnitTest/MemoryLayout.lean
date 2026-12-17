@@ -16,9 +16,29 @@ private def allocated (mem : MemoryState) (size : UInt64) : Option (MemoryState 
 #guard (allocated .empty 4).map (·.2) = some 0x10000
 #guard ((allocated .empty 4).bind fun (m, _) => allocated m 4).map (·.2) = some 0x10010
 
-/- The guard byte after an object may be the last address, but no further. -/
-#guard (allocated .empty (0 - 0x10000 - 1)).isSome
-#guard (allocated .empty (0 - 0x10000)).isNone
+/- Oversized objects trigger UB before the allocator considers available space. -/
+#guard (memorySize (2 ^ 63)).isUB
+#guard (memorySize (2 ^ 64)).isUB
+#guard (MemoryState.empty.alloc (2 ^ 63)).isUB
+
+/- The first object ends at 2^63 + 65535. After its guard byte, the next
+   base is 2^63 + 65536. The second guard can be at 2^64 - 1 but no higher. -/
+#guard Id.run do
+  let .ok (mem, _) := MemoryState.empty.alloc (2 ^ 63 - 1) | return false
+  let .ok (full, _) := mem.alloc (2 ^ 63 - 0x10000 - 1) | return false
+  return (mem.alloc (2 ^ 63 - 0x10000)).isFail && (full.alloc 0).isFail
+
+/- Even a caller-supplied object cannot authorize a store wrapping to address
+   zero. Check size and one-past-address violations independently. -/
+#guard Id.run do
+  let last : UInt64 := 0xffffffffffffffff
+  let mem := { MemoryState.empty with objects :=
+    #[⟨0, 0⟩, ⟨65536, 2 ^ 64⟩, ⟨1, 2 ^ 63⟩, ⟨last, 1⟩] }
+  let p : Data.Pointer := ⟨some 1, last⟩
+  return (mem.llvmStore p (.int 16 (.val 0x1234))).isUB &&
+    (mem.checkAccess p.wildcard 2).isUB &&
+    (mem.checkAccess ⟨some 2, 1⟩ 1).isUB &&
+    (mem.checkAccess ⟨some 3, last⟩ 1).isUB
 
 /- Two pointers can have identical bits and different access rights. -/
 #guard Id.run do

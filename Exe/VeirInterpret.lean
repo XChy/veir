@@ -92,7 +92,7 @@ partial def allocateGlobals (ctx : WfIRContext OpCode) (op : Option OperationPtr
         | IO.eprintln s!"error: cannot size global {name}"; IO.Process.exit 1
       -- The new object is the last one.
       let index := mem.objects.size
-      let (mem, ptr) ← expectOk name (mem.alloc size.toUInt64)
+      let (mem, ptr) ← expectOk name (memorySize size >>= mem.alloc)
       pure ({ mem with globals := mem.globals.insert name index }, pending.push (op, ptr),
         functions)
     | _ =>

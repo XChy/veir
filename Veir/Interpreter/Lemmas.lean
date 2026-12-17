@@ -3,6 +3,7 @@ module
 public import Veir.Verifier
 import all Veir.Interpreter.VariableState
 import all Veir.Interpreter.Basic
+import all Veir.Interpreter.Memory
 public import Veir.Interpreter.Refinement.Basic
 public import Veir.Interpreter.Refinement.Lemmas
 import Veir.Dominance.Lemmas
@@ -10,6 +11,44 @@ import Veir.Dominance.Lemmas
 
 namespace Veir
 public section
+
+/-- A successful access cannot wrap, even in caller-supplied memory. -/
+theorem MemoryState.checkAccess_no_wrap {mem : MemoryState} {p : Data.Pointer} {size : UInt64}
+    (ok : mem.checkAccess p size = .ok ()) : p.address.toNat + size.toNat < 2 ^ 64 := by
+  have bound (obj : MemoryObject) (h : obj.holds p.address size.toNat) :
+      p.address.toNat + size.toNat < 2 ^ 64 := by
+    unfold MemoryObject.holds at h
+    have valid := of_decide_eq_true h
+    exact Nat.lt_of_le_of_lt valid.2.2 valid.1.2
+  by_cases hz : size = 0
+  · subst size
+    simpa using p.address.toNat_lt
+  simp only [MemoryState.checkAccess, hz, ↓reduceIte] at ok
+  split at ok
+  · split at ok
+    · next h =>
+      obtain ⟨obj, _, hobj⟩ := Array.any_eq_true'.mp h
+      exact bound obj hobj
+    · cases ok
+  · split at ok
+    · split at ok
+      · exact bound _ (by assumption)
+      · cases ok
+    · cases ok
+
+/-- A successful allocation respects both LLVM object bounds. -/
+theorem MemoryState.alloc_valid {mem mem' : MemoryState} {size : UInt64} {p : Data.Pointer}
+    (ok : mem.alloc size = .ok (mem', p)) :
+    (MemoryObject.mk p.address size.toNat).Valid := by
+  unfold MemoryState.alloc at ok
+  split at ok
+  · cases ok
+  dsimp only at ok
+  split at ok
+  · cases ok
+  cases ok
+  simp only [MemoryObject.Valid, Nat.toUInt64_eq, UInt64.toNat_ofNat']
+  omega
 
 variable {OpInfo : Type} [HasOpInfo OpInfo]
 variable {ctx ctx' : WfIRContext OpInfo}

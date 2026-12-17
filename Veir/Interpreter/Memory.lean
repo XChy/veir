@@ -23,9 +23,22 @@ structure MemoryObject where
   base : UInt64
   size : Nat
 
-/-- Whether the `size` bytes at `addr` lie inside `obj`. -/
+/-- Exclusive size bound for LLVM objects with the interpreter's 64-bit index type. -/
+abbrev MemoryObject.sizeLimit : Nat := 2 ^ 63
+
+/-- LLVM LangRef, Allocated Objects. The size must fit in a signed index,
+    and even the one-past address must fit in the unsigned address space. -/
+@[expose]
+def MemoryObject.Valid (obj : MemoryObject) : Prop :=
+  obj.size < sizeLimit ∧ obj.base.toNat + obj.size < 2 ^ 64
+
+instance (obj : MemoryObject) : Decidable obj.Valid := by
+  unfold MemoryObject.Valid
+  infer_instance
+
+/-- Check validity here too, since callers can supply objects not created by `alloc`. -/
 def MemoryObject.holds (obj : MemoryObject) (addr : UInt64) (size : Nat) : Bool :=
-  obj.base.toNat ≤ addr.toNat ∧ addr.toNat + size ≤ obj.base.toNat + obj.size
+  obj.Valid ∧ obj.base.toNat ≤ addr.toNat ∧ addr.toNat + size ≤ obj.base.toNat + obj.size
 
 /-- A byte of memory and its poison bits; a set bit is poison. -/
 structure MemoryByte where
@@ -106,23 +119,18 @@ def MemoryState.pointerToGlobal (mem : MemoryState) (symbol : String) : Option P
 def MemoryState.globalAt? (mem : MemoryState) (p : Pointer) : Option String :=
   mem.globals.keys.find? (mem.pointerToGlobal · = some p)
 
-/--
-  The size of an `alloca` in bytes as a 64-bit value. An `alloca` has no way
-  to report failure, so a size that does not fit in the address space is
-  undefined behaviour.
--/
+/-- Check the full byte count before converting it to the machine address width. -/
 def memorySize (n : Nat) : Interp UInt64 :=
-  if n < 2 ^ 64 then return n.toUInt64 else Interp.ub none
+  if n < MemoryObject.sizeLimit then return n.toUInt64 else Interp.ub none
 
 /--
   Allocate `size` bytes and return a pointer to the start of the allocation.
 
-  If there is insufficient memory, yield an interpretation failure. An
-  out-of-memory event does not trigger UB, but it means that we cannot
-  execute this program. A failing source is refined by anything and a
-  failing target refines nothing, so such a run is never really compared.
+  An oversized object is UB. If a valid size leaves no room for the object
+  and its guard byte, the interpreter fails to execute this allocation.
 -/
 def MemoryState.alloc (mem : MemoryState) (size : UInt64) : Interp (MemoryState × Pointer) :=
+  if size.toNat ≥ MemoryObject.sizeLimit then Interp.ub none else
   let base := mem.nextBase
   if base + size.toNat + 1 > 2 ^ 64 then Interp.fail none else
   let index := mem.objects.size
