@@ -113,6 +113,11 @@ theorem exists_eq_apply_and {T : Type} {U : T → RuntimeValue} {P : RuntimeValu
     (∃ v, (∃ val, v = U val) ∧ P v) ↔ ∃ val, P (U val) := by grind
 
 @[simp]
+theorem exists_eq_byte_and {w : Nat} {P : RuntimeValue → Prop} :
+    (∃ v, (∃ val tags, v = .byte w val tags) ∧ P v) ↔
+      ∃ val tags, P (.byte w val tags) := by grind
+
+@[simp]
 theorem exists_eq_apply_and_condition {T : Type} {U : T → RuntimeValue}
     {Q : T → Prop} {P : RuntimeValue → Prop} :
     (∃ v, (∃ val, v = U val ∧ Q val) ∧ P v) ↔ ∃ val, Q val ∧ P (U val) := by grind

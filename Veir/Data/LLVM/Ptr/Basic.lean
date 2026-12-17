@@ -31,12 +31,13 @@ def isRefinedBy : Ptr → Ptr → Prop
 
 /--
 The greatest lower bound of two pointer values under refinement: the least defined value both
-refine to, or `none` if no value refines both (both are defined and differ).
+refine to, or `none` if no value refines both (both are defined and their addresses differ).
 -/
 def glb? : Ptr → Ptr → Option Ptr
   | .poison, q => some q
   | p, .poison => some p
-  | .val a, .val b => if a = b then some (.val a) else none
+  | .val a, .val b => if a = b then some (.val a)
+    else if a.address = b.address then some (.val a.wildcard) else none
 
 instance : ToString Ptr where
   toString

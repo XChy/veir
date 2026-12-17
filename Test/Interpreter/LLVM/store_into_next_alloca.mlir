@@ -1,13 +1,10 @@
 // RUN: veir-interpret %s | filecheck %s
 // RUN: CTREE
-// RUN: LLUBI_CHECK
-// RUN: ALIVE_EXEC_CHECK
+// RUN: LLUBI
+// RUN: ALIVE_EXEC
 
-// A pointer past the end of `%p` that lies in `%q` stores to `%q`: we do not
-// yet model provenance, so an access may access data in any object.
-//
-// llubi and alive-exec report undefined behaviour instead, as the store is out
-// of the bounds of `%p`, whose provenance `%past` carries.
+// %past has the address of %q but retains the provenance of %p.
+// The GEP is legal. Storing through its result is UB.
 
 "builtin.module"() ({
   "llvm.func"() <{sym_name = "main", function_type = !llvm.func<i64 ()>}> ({
@@ -22,6 +19,4 @@
   }) : () -> ()
 }) : () -> ()
 
-// CHECK: Program output: #[0x0000000000000001#64]
-// LLUBI: Undefined behavior
-// ALIVE_EXEC: Undefined behavior
+// CHECK: Undefined behavior

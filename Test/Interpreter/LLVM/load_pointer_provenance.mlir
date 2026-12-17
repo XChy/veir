@@ -1,15 +1,10 @@
 // RUN: veir-interpret %s | filecheck %s
 // RUN: CTREE
-// RUN: LLUBI_CHECK
-// RUN: ALIVE_EXEC_CHECK
+// RUN: LLUBI
+// RUN: ALIVE_EXEC
 
-// A pointer read back from memory has no provenance: it reaches whichever
-// object its address lies in at each access. `%past` points at an address no
-// object covers when it is stored, but `%q` is allocated at that address
-// before the store through the reload, which writes to `%q`.
-//
-// llubi and alive-exec report undefined behaviour instead. For them the
-// reload keeps the provenance of `%p`, so the store is out of its bounds.
+// The reloaded pointer retains %p's provenance even though %q is later
+// allocated at its address. The store through %r is out of bounds.
 
 "builtin.module"() ({
   "llvm.func"() <{sym_name = "main", function_type = !llvm.func<i64 ()>}> ({
@@ -27,6 +22,4 @@
   }) : () -> ()
 }) : () -> ()
 
-// CHECK: Program output: #[0x0000000000000001#64]
-// LLUBI: Undefined behavior
-// ALIVE_EXEC: Undefined behavior
+// CHECK: Undefined behavior

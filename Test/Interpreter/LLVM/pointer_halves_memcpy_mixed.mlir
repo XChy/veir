@@ -1,15 +1,10 @@
 // RUN: veir-interpret %s | filecheck %s
 // RUN: CTREE
-// RUN: LLUBI_CHECK
-// RUN: ALIVE_EXEC_CHECK
+// RUN: LLUBI
+// RUN: ALIVE_EXEC
 
-// A pointer assembled from the low half of one stored pointer and the high
-// half of another. The two objects share their high four address bytes, so
-// the address is `%a`'s, and the load through it reads `%a`.
-//
-// llubi and alive-exec report undefined behaviour: for them each byte of a
-// stored pointer remembers the pointer it came from, and bytes of two
-// pointers make one with no provenance.
+// The high halves of %a and %b have identical bits. Mixing their fragments
+// still cannot reconstruct a pointer with permission to access %a.
 
 "builtin.module"() ({
   "llvm.func"() <{sym_name = "main", function_type = !llvm.func<i64 ()>}> ({
@@ -34,6 +29,4 @@
   }) : () -> ()
 }) : () -> ()
 
-// CHECK: Program output: #[0x000000000000002a#64]
-// LLUBI: Undefined behavior
-// ALIVE_EXEC: Undefined behavior
+// CHECK: Undefined behavior

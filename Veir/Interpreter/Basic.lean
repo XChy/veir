@@ -88,7 +88,7 @@ def interpretOp' (opType : OpCode) (properties : propertiesOf opType)
     match resType.val, operands.toList with
     | .registerType _, [.int _bw val] =>
       return (#[.reg (LLVM.Int.toReg val)], mem, none)
-    | .registerType _, [.byte _bw val] =>
+    | .registerType _, [.byte _bw val _] =>
       return (#[.reg (LLVM.Byte.toReg val)], mem, none)
     | .registerType _, [.addr val] =>
       /- A register has no poison to carry. Like a poison integer, a poison pointer
@@ -102,7 +102,7 @@ def interpretOp' (opType : OpCode) (properties : propertiesOf opType)
       return (#[.byte resBw.bitwidth (RISCV.Reg.toByte val resBw.bitwidth)], mem, none)
     | .llvmPointerType _, [.reg val] =>
       return (#[.addr (mem.ptrFromInt (.val val.val))], mem, none)
-    | .integerType resBw, [.byte bw val] =>
+    | .integerType resBw, [.byte bw val _] =>
       if resBw.bitwidth ≠ bw then none
       return (#[.int bw (LLVM.Byte.toFrozenInt val)], mem, none)
     | .byteType resBw, [.int bw val] =>

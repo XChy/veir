@@ -1,13 +1,10 @@
 // RUN: veir-interpret %s | filecheck %s
 // RUN: CTREE
-// RUN: LLUBI_CHECK
-// RUN: ALIVE_EXEC_CHECK
+// RUN: LLUBI
+// RUN: ALIVE_EXEC
 
-// A pointer's address split into two `i32` halves, stored side by side and
-// loaded back as a pointer reaches the object.
-//
-// llubi and alive-exec report undefined behaviour: for them a pointer loaded
-// from bytes an integer wrote has no provenance.
+// Two integer stores reproduce the address bits but carry no pointer
+// fragments. Loading the address is legal, dereferencing it is UB.
 
 "builtin.module"() ({
   "llvm.func"() <{sym_name = "main", function_type = !llvm.func<i64 ()>}> ({
@@ -31,6 +28,4 @@
   }) : () -> ()
 }) : () -> ()
 
-// CHECK: Program output: #[0x000000000000002a#64]
-// LLUBI: Undefined behavior
-// ALIVE_EXEC: Undefined behavior
+// CHECK: Undefined behavior

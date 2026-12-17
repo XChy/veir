@@ -38,7 +38,8 @@ variable {OpInfo : Type} [HasOpInfo OpInfo] {ctx : WfIRContext OpInfo}
 def RuntimeValue.isRefinedBy (source target : RuntimeValue) : Prop :=
   match source, target with
   | .int bw s, .int bw' t => ∃ h : bw = bw', s.cast h ⊒ t
-  | .byte bw s, .byte bw' t => ∃ h : bw = bw', s.cast h ⊒ t
+  | .byte bw s a, .byte bw' t b =>
+    ∃ h : bw = bw', s.cast h ⊒ t ∧ (a = b ∨ s = LLVM.Byte.allPoison ∧ a = #[])
   | .addr s, .addr t => s ⊒ t
   | .reg s, .reg t => s = t
   | .felt fieldType s, .felt fieldType' t => fieldType = fieldType' ∧ s = t
@@ -64,12 +65,13 @@ def RuntimeValue.arrayIsRefinedBy (source target : Array RuntimeValue) : Prop :=
 
 /--
 Refinement of a byte of memory: a poison bit of the source is refined by anything, a concrete
-bit by the same concrete bit. This should be kept consistent with the definition of refinement on
-the byte type.
+bit by the same concrete bit. A fully poisoned byte carries no observable fragment.
+Otherwise the target must preserve the fragment as well as the defined bits.
 -/
 @[expose]
 def MemoryByte.isRefinedBy (source target : MemoryByte) : Prop :=
-  source.poison ||| ((source.value ^^^ ~~~target.value) &&& ~~~target.poison) = 0xff
+  source.poison ||| ((source.value ^^^ ~~~target.value) &&& ~~~target.poison) = 0xff ∧
+    (source.poison = 0xff ∨ source.fragment = target.fragment)
 
 @[inherit_doc] infix:50 " ⊒ " => MemoryByte.isRefinedBy
 

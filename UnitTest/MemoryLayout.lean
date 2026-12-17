@@ -19,3 +19,55 @@ private def allocated (mem : MemoryState) (size : UInt64) : Option (MemoryState 
 /- The guard byte after an object may be the last address, but no further. -/
 #guard (allocated .empty (0 - 0x10000 - 1)).isSome
 #guard (allocated .empty (0 - 0x10000)).isNone
+
+/- Two pointers can have identical bits and different access rights. -/
+#guard Id.run do
+  let .ok (mem, p) := MemoryState.empty.alloc 4 | return false
+  let .ok (mem, q) := mem.alloc 4 | return false
+  let past := p.addBytes 16
+  let .ok () := mem.checkAccess past 0 | return false
+  let .ub _ := mem.checkAccess past 1 | return false
+  let .ok () := mem.checkAccess q 4 | return false
+  let .ok () := mem.checkAccess past.wildcard 4 | return false
+  let .ub _ := mem.checkAccess past.wildcard 5 | return false
+  let .ub _ := mem.checkAccess { Data.Pointer.null with address := q.address } 1 | return false
+  return past.address == q.address &&
+    (Data.LLVM.Ptr.val past).glb? (.val q) == some (.val q.wildcard)
+
+/- An overlapping move snapshots the original fragments. Even a same-value
+   integer overwrite loses the overwritten fragment. Restoring that fragment
+   through an ordinary byte load/store recovers the pointer. -/
+#guard Id.run do
+  let .ok (mem, p) := MemoryState.empty.alloc 8 | return false
+  let .ok (mem, slot) := mem.alloc 16 | return false
+  let dest := slot.addBytes 1
+  let .ok mem := mem.llvmStore slot (.addr (.val p)) | return false
+  let .ok mem := mem.memmove dest slot 8 | return false
+  let ptrAt := fun (m : MemoryState) => do
+    let b ← m.loadByte dest 64
+    return m.ptrOfByte b (m.loadTags dest.address 8)
+  let .ok (.val moved) := ptrAt mem | return false
+  let high := dest.addBytes 7
+  let .ok saved := mem.llvmLoad high byte8Type | return false
+  let .ok mem := mem.llvmStore high (.int 8 (.val 0)) | return false
+  let .ok (.val broken) := ptrAt mem | return false
+  let .ub _ := mem.checkAccess broken 1 | return false
+  let .ok mem := mem.llvmStore high saved | return false
+  let .ok (.val restored) := ptrAt mem | return false
+  -- Both high bytes are zero, but the fragment at index 6 cannot replace index 7.
+  let .ok other := mem.llvmLoad (dest.addBytes 6) byte8Type | return false
+  let .ok mem := mem.llvmStore high other | return false
+  let .ok (.val misplaced) := ptrAt mem | return false
+  let .ub _ := mem.checkAccess misplaced 1 | return false
+  return moved == p && broken.address == p.address && restored == p && misplaced.address == p.address
+
+/- A right shift introduces untagged high bytes. Storing and reloading the
+   shifted value must preserve both its bits and its tag representation. -/
+#guard Id.run do
+  let .ok (mem, p) := MemoryState.empty.alloc 8 | return false
+  let ptr := Data.LLVM.Ptr.val p
+  let tags := ByteProvenance.shift (ByteProvenance.ofPtr ptr) 64 8 false
+  let shifted := RuntimeValue.byte 64 (ptr.toByte.lshr (.val 8)) tags
+  let .ok mem := mem.llvmStore p shifted | return false
+  let .ok loaded := mem.llvmLoad p (TypeAttr.of LLVM.ByteType ⟨64⟩) | return false
+  return loaded == shifted

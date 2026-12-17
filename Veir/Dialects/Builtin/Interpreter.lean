@@ -47,7 +47,7 @@ def Builtin.interpretUnrealizedConversionCastCTree {EIn : Type} {E : EIn → Typ
   match resType.val, operands.toList with
   | .registerType _, [.int _ value] =>
     return (#[.reg (← Builtin.intToRegCTree value)], mem, none)
-  | .registerType _, [.byte _ value] =>
+  | .registerType _, [.byte _ value _] =>
     return (#[.reg (← Builtin.byteToRegCTree value)], mem, none)
   | .registerType _, [.addr value] =>
     match value.toInt with
@@ -61,7 +61,7 @@ def Builtin.interpretUnrealizedConversionCastCTree {EIn : Type} {E : EIn → Typ
     return (#[.byte width.bitwidth (RISCV.Reg.toByte value width.bitwidth)], mem, none)
   | .llvmPointerType _, [.reg value] =>
     return (#[.addr (mem.ptrFromInt (.val value.val))], mem, none)
-  | .integerType resWidth, [.byte width value] =>
+  | .integerType resWidth, [.byte width value _] =>
     if resWidth.bitwidth ≠ width then fail
     return (#[.int width (← Builtin.byteToIntCTree value)], mem, none)
   | .byteType resWidth, [.int width value] =>

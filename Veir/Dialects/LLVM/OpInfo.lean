@@ -703,7 +703,7 @@ def Llvm.accessAlignment (layout : DataLayout) (alignment : IntegerAttr) (type :
 /-- The type of a value an `llvm.store` can store, for the data layout. -/
 def RuntimeValue.storedType : RuntimeValue → Option Attribute
   | .int bw _ => some (.integerType (IntegerType.signless bw))
-  | .byte bw _ => some (.byteType ⟨bw⟩)
+  | .byte bw _ _ => some (.byteType ⟨bw⟩)
   | .addr _ => some (.llvmPointerType .mk)
   | _ => none
 
@@ -1492,15 +1492,15 @@ def Llvm.bitcastValue (mem : MemoryState) (val : RuntimeValue) (type : Attribute
       if bw1 ≠ bw2 then .fail none else .ok (val)
   | .int bw1 val', .byteType ⟨bw2⟩ =>
       if bw1 ≠ bw2 then .fail none else .ok ((.byte bw1 $ LLVM.Byte.fromInt val'))
-  | .byte bw1 _, .byteType ⟨bw2⟩ =>
+  | .byte bw1 _ _, .byteType ⟨bw2⟩ =>
       if bw1 ≠ bw2 then .fail none else .ok (val)
-  | .byte bw1 val', .integerType ⟨bw2, _⟩ =>
+  | .byte bw1 val' _, .integerType ⟨bw2, _⟩ =>
       if bw1 ≠ bw2 then .fail none else .ok ((.int bw1 $ val'.toInt))
-  | .byte bw val', .llvmPointerType _ =>
-      if h : bw = 64 then .ok (.addr (mem.ptrFromInt (val'.cast h).toInt)) else .fail none
+  | .byte bw val' tags, .llvmPointerType _ =>
+      if h : bw = 64 then .ok (.addr (mem.ptrOfByte (val'.cast h) tags)) else .fail none
   | .addr _, .llvmPointerType _ => .ok (val)
   | .addr val', .byteType ⟨bw⟩ =>
-      if bw = 64 then .ok (.byte 64 val'.toByte) else .fail none
+      if bw = 64 then .ok (.byte 64 val'.toByte (ByteProvenance.ofPtr val')) else .fail none
   | _, _ => none
 
 /--
@@ -1606,11 +1606,14 @@ def Llvm.interpretOp' (opType : Veir.Llvm) (properties : propertiesOf opType)
       if h: bw' ≠ bw then none else
       let rhs := rhs.cast (by simp at h; exact h)
       return (#[.int bw (LLVM.Int.shl lhs rhs properties.nsw properties.nuw)], mem, none)
-    | .byte bw lhs =>
+    | .byte bw lhs tags =>
       if h: bw' ≠ bw then none else
       if properties.nsw then none else
       let rhs := rhs.cast (by simp at h; exact h)
-      return (#[.byte bw (LLVM.Byte.shl lhs rhs properties.nuw)], mem, none)
+      let result := LLVM.Byte.shl lhs rhs properties.nuw
+      let tags := if result.poison == BitVec.allOnes bw then #[] else
+        ByteProvenance.shift tags bw rhs.getValueD.toNat true
+      return (#[.byte bw result tags], mem, none)
     | _ => none
   | .lshr => do
     let [lhs, .int bw' rhs] := operands.toList | none
@@ -1619,10 +1622,13 @@ def Llvm.interpretOp' (opType : Veir.Llvm) (properties : propertiesOf opType)
       if h: bw' ≠ bw then none else
       let rhs := rhs.cast (by simp at h; exact h)
       return (#[.int bw (LLVM.Int.lshr lhs rhs properties.exact)], mem, none)
-    | .byte bw lhs =>
+    | .byte bw lhs tags =>
       if h: bw' ≠ bw then none else
       let rhs := rhs.cast (by simp at h; exact h)
-      return (#[.byte bw (LLVM.Byte.lshr lhs rhs properties.exact)], mem, none)
+      let result := LLVM.Byte.lshr lhs rhs properties.exact
+      let tags := if result.poison == BitVec.allOnes bw then #[] else
+        ByteProvenance.shift tags bw rhs.getValueD.toNat false
+      return (#[.byte bw result tags], mem, none)
     | _ => none
   | .ashr => do
     let [.int bw lhs, .int bw' rhs] := operands.toList | none
@@ -1758,10 +1764,11 @@ def Llvm.interpretOp' (opType : Veir.Llvm) (properties : propertiesOf opType)
         let .integerType resBw := resType.val | none
         if h: resBw.bitwidth >= w then none else
         return (#[.int resBw.bitwidth (LLVM.Int.trunc val resBw.bitwidth properties.nsw properties.nuw (by omega))], mem, none)
-    | .byte w val =>
+    | .byte w val tags =>
         let .byteType resBw := resType.val | none
         if h: resBw.bitwidth >= w then none else
-        return (#[.byte resBw.bitwidth (LLVM.Byte.trunc val resBw.bitwidth)], mem, none)
+        let tags := ByteProvenance.normalize (tags.extract 0 (resBw.bitwidth / 8))
+        return (#[.byte resBw.bitwidth (LLVM.Byte.trunc val resBw.bitwidth) tags], mem, none)
     | _ => none
   | .zext => do
     let [.int w val] := operands.toList | none
@@ -1776,11 +1783,17 @@ def Llvm.interpretOp' (opType : Veir.Llvm) (properties : propertiesOf opType)
     if h: resBw.bitwidth <= w then none else
     return (#[.int resBw.bitwidth (LLVM.Int.sext val resBw.bitwidth (by omega))], mem, none)
   | .icmp => do
+    -- Pointer comparisons observe addresses, including when provenance differs.
+    if let [.addr lhs, .addr rhs] := operands.toList then
+      return (#[.int 1 (LLVM.Int.icmp lhs.toInt rhs.toInt properties.predicate)], mem, none)
     let [.int bw lhs, .int bw' rhs] := operands.toList | none
     if h: bw' ≠ bw then none else
     let rhs := rhs.cast (by simpa using h)
     return (#[.int 1 (LLVM.Int.icmp lhs rhs properties.predicate)], mem, none)
   | .select => do
+    if let [.int 1 cond, .addr lhs, .addr rhs] := operands.toList then
+      let .val c := cond | return (#[.addr .poison], mem, none)
+      return (#[.addr (if c == 1#1 then lhs else rhs)], mem, none)
     let [.int 1 cond, .int bw lhs, .int bw' rhs] := operands.toList | none
     if h: bw' ≠ bw then none else
     let rhs := rhs.cast (by simpa using h)
@@ -1877,14 +1890,14 @@ def Llvm.interpretOp' (opType : Veir.Llvm) (properties : propertiesOf opType)
     let some scaled := indices.mapM (fun (idx, stride) => idx.map (· * (stride : Int)))
       | return (#[.addr .poison], mem, none)
     let addr := (ptr.address.toNat : Int) + offset + scaled.foldl (· + ·) 0
-    return (#[.addr (.val ⟨UInt64.ofInt addr⟩)], mem, none)
+    return (#[.addr (.val ⟨ptr.object, UInt64.ofInt addr⟩)], mem, none)
   | .freeze => do
     let [val] := operands.toList | none
     match val with
     | .int w val =>
         return (#[.int w val.freeze], mem, none)
-    | .byte w val =>
-        return (#[.byte w val.freeze], mem, none)
+    | .byte w val tags =>
+        return (#[.byte w val.freeze tags], mem, none)
     | .addr .poison => return (#[.addr LLVM.Ptr.null], mem, none)
     | .addr (.val p) => return (#[.addr (.val p)], mem, none)
     | _ => none

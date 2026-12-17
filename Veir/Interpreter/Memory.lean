@@ -31,9 +31,10 @@ def MemoryObject.holds (obj : MemoryObject) (addr : UInt64) (size : Nat) : Bool 
 structure MemoryByte where
   value : UInt8
   poison : UInt8
+  fragment : Option PointerFragment := none
 
 /-- The byte that memory holds before anything is stored to it. -/
-def MemoryByte.poisoned : MemoryByte := ⟨0, 0xff⟩
+def MemoryByte.poisoned : MemoryByte := ⟨0, 0xff, none⟩
 
 /--
   Memory state during interpretation. Memory is one byte store keyed by
@@ -84,15 +85,22 @@ def MemoryState.nextBase (mem : MemoryState) : Nat :=
     max past (obj.base.toNat + obj.size + 1)
   (past + objectAlignment.toNat - 1) / objectAlignment.toNat * objectAlignment.toNat
 
-/-- The pointer that the physical address `addr` denotes. -/
+/-- Look up the allocation named by a pointer, independently of its current address. -/
+def MemoryState.getObject? (mem : MemoryState) (p : Pointer) : Option MemoryObject :=
+  p.object.bind (mem.objects[·]?)
+
+/--
+  The pointer that the physical address `addr` denotes: one without an object, which may access
+  any object that holds the bytes (see `checkAccess`).
+-/
 def MemoryState.decode (_mem : MemoryState) (addr : UInt64) : Pointer :=
-  ⟨addr⟩
+  ⟨none, addr⟩
 
 /-- The pointer to the start of the object of the global `symbol`, if the memory has it. -/
 def MemoryState.pointerToGlobal (mem : MemoryState) (symbol : String) : Option Pointer := do
   let i ← mem.globals[symbol]?
   let obj ← mem.objects[i]?
-  return ⟨obj.base⟩
+  return ⟨some i, obj.base⟩
 
 /--
   The size of an `alloca` in bytes as a 64-bit value. An `alloca` has no way
@@ -113,8 +121,9 @@ def memorySize (n : Nat) : Interp UInt64 :=
 def MemoryState.alloc (mem : MemoryState) (size : UInt64) : Interp (MemoryState × Pointer) :=
   let base := mem.nextBase
   if base + size.toNat + 1 > 2 ^ 64 then Interp.fail none else
+  let index := mem.objects.size
   return ({ mem with objects := mem.objects.push ⟨base.toUInt64, size.toNat⟩ },
-    ⟨base.toUInt64⟩)
+    ⟨some index, base.toUInt64⟩)
 
 /--
   Check if an access of `size` bytes at `p` is allowed.
@@ -123,10 +132,39 @@ def MemoryState.checkAccess (mem : MemoryState) (p : Pointer) (size : UInt64) : 
   -- An access of zero bytes is allowed at any offset, in bounds or not.
   if size = 0 then return ()
 
+  -- A pointer without provenance may access any object that holds the bytes.
+  if p.object.isNone then
+    if mem.objects.any (·.holds p.address size.toNat) then return ()
+    Interp.ub none
+
+  let some obj := mem.getObject? p | Interp.fail none
+
   -- The `size` bytes must lie inside the object.
-  if mem.objects.any (·.holds p.address size.toNat) then return ()
+  if obj.holds p.address size.toNat then return ()
 
   Interp.ub none
+
+/-- An access that succeeds through a pointer succeeds through its wildcard. -/
+theorem MemoryState.checkAccess_wildcard_of_ok {mem : MemoryState} {p : Pointer} {size : UInt64}
+    (h : mem.checkAccess p size = .ok ()) : mem.checkAccess p.wildcard size = .ok () := by
+  rcases p with ⟨_ | o, a⟩
+  · rwa [← Pointer.mk_none_eq_wildcard]
+  · rw [← Pointer.mk_none_eq_wildcard]
+    -- The object of the pointer is one that holds the bytes.
+    rcases hobj : mem.objects[o]? with _ | obj
+    · by_cases h0 : size = 0 <;> simp_all [MemoryState.checkAccess, MemoryState.getObject?]
+    · have : obj.holds a size.toNat → mem.objects.any (·.holds a size.toNat) := fun h =>
+        Array.any_eq_true'.mpr ⟨obj, Array.mem_of_getElem? hobj, h⟩
+      by_cases h0 : size = 0 <;> by_cases hholds : obj.holds a size.toNat <;>
+        simp_all [MemoryState.checkAccess, MemoryState.getObject?]
+
+/-- A computation after an access check that succeeds through a pointer, and its wildcard. -/
+theorem MemoryState.bind_checkAccess_wildcard_of_ok {α : Type} {mem : MemoryState} {p : Pointer}
+    {size : UInt64} {k : Unit → Interp α} {v : α} (h : (mem.checkAccess p size >>= k) = .ok v) :
+    (mem.checkAccess p.wildcard size >>= k) = .ok v := by
+  cases hc : mem.checkAccess p size with
+  | ok u => cases u; rw [hc] at h; rwa [checkAccess_wildcard_of_ok hc]
+  | _ => simp [hc] at h
 
 /--
   Check that `p` is aligned to `alignment` bytes.
@@ -135,6 +173,12 @@ def MemoryState.checkAccess (mem : MemoryState) (p : Pointer) (size : UInt64) : 
 def Data.Pointer.checkAlignment (p : Pointer) (alignment : Nat) : Interp Unit :=
   if alignment = 0 ∨ p.address.toNat % alignment = 0 then return () else Interp.ub none
 
+/-- The alignment of a pointer is that of its address. -/
+@[simp, grind =]
+theorem Data.Pointer.checkAlignment_wildcard (p : Data.Pointer) (alignment : Nat) :
+    p.wildcard.checkAlignment alignment = p.checkAlignment alignment := by
+  simp only [Data.Pointer.checkAlignment, Data.Pointer.wildcard_address]
+
 /--
   Store raw bytes to the given address in memory,
   and set the corresponding poison bits as requested (by default, unset).
@@ -142,11 +186,12 @@ def Data.Pointer.checkAlignment (p : Pointer) (alignment : Nat) : Interp Unit :=
 -/
 def MemoryState.store (mem : MemoryState) (p : Pointer) (val : ByteArray)
     (poison : ByteArray := ByteArray.replicate val.size 0) (h : poison.size = val.size := by grind)
-    : Interp MemoryState := do
+    (tags : ByteProvenance := #[]) : Interp MemoryState := do
   mem.checkAccess p val.size.toUInt64
   let mut bytes := mem.bytes
   for hi : i in [0:val.size] do
-    bytes := bytes.insert (p.address + i.toUInt64) ⟨val[i], poison[i]'(h ▸ hi.upper)⟩
+    bytes := bytes.insert (p.address + i.toUInt64)
+      ⟨val[i], poison[i]'(h ▸ hi.upper), tags[i]?.join⟩
   return { mem with bytes }
 
 /--
@@ -156,9 +201,23 @@ def MemoryState.store (mem : MemoryState) (p : Pointer) (val : ByteArray)
 def MemoryState.empoison (mem : MemoryState) (p : Pointer) (n : Nat) : Interp MemoryState :=
   mem.store p (ByteArray.replicate n 0) (ByteArray.replicate n 0xff) (by simp)
 
-/-- The pointer whose bits are `b`. -/
-def MemoryState.ptrOfByte (mem : MemoryState) (b : Data.LLVM.Byte 64) : Ptr :=
-  if b.poison = 0 then .val (mem.decode b.toUInt64) else .poison
+/--
+  Recover a pointer only from its complete, ordered representation. Mixed or
+  untagged bytes retain their address bits but grant no access to any object.
+-/
+def MemoryState.ptrOfByte (_mem : MemoryState) (b : Data.LLVM.Byte 64)
+    (tags : ByteProvenance) : Ptr := Id.run do
+  if b.poison ≠ 0 then return .poison
+  let address := b.toUInt64
+  if let some (some first) := tags[0]? then
+    let p := first.pointer
+    if p.address == address && tags == ByteProvenance.ofPtr (.val p) then return .val p
+  return .val { Pointer.null with address }
+
+/-- Read tags after the corresponding load has checked the access. -/
+def MemoryState.loadTags (mem : MemoryState) (address : UInt64) (size : Nat) : ByteProvenance :=
+  ByteProvenance.normalize <| Array.ofFn fun i : Fin size =>
+    (mem.byte (address + i.val.toUInt64)).fragment
 
 /-- The pointer at the address `i`. -/
 def MemoryState.ptrFromInt (mem : MemoryState) : Data.LLVM.Int 64 → Ptr
@@ -177,8 +236,9 @@ def MemoryState.storeBits {w : Nat} (mem : MemoryState) (p : Pointer) (val poiso
 
 /-- Store the 64 bits of `v`, poison bits included, at `p`. -/
 def MemoryState.storeByte64 (mem : MemoryState) (p : Pointer) (v : Data.LLVM.Byte 64)
-    : Interp MemoryState :=
-  mem.store p (UInt64.ofBitVec v.val).toByteArrayLE (UInt64.ofBitVec v.poison).toByteArrayLE (by simp)
+    (tags : ByteProvenance) : Interp MemoryState :=
+  mem.store p (UInt64.ofBitVec v.val).toByteArrayLE (UInt64.ofBitVec v.poison).toByteArrayLE
+    (by simp) tags
 
 /--
   Store an LLVM value to memory.
@@ -194,11 +254,11 @@ def MemoryState.llvmStore (mem : MemoryState) (p : Pointer) (val : RuntimeValue)
       match v with
       | .val v => mem.storeBits p (v.setWidth w) (BitVec.allOnes w <<< n)
       | .poison => mem.empoison p (w / 8)
-  | .byte 8 v =>
+  | .byte 8 v tags =>
       mem.store p (ByteArray.empty.push (UInt8.ofBitVec v.val))
-        (ByteArray.empty.push (UInt8.ofBitVec v.poison)) (by simp)
-  | .byte 64 v => mem.storeByte64 p v
-  | .addr q => mem.storeByte64 p q.toByte
+        (ByteArray.empty.push (UInt8.ofBitVec v.poison)) (by simp) tags
+  | .byte 64 v tags => mem.storeByte64 p v tags
+  | .addr q => mem.storeByte64 p q.toByte (ByteProvenance.ofPtr q)
   | _ => none
 
 /--
@@ -280,12 +340,32 @@ def MemoryState.llvmLoad (mem : MemoryState) (p : Pointer) (type : TypeAttr)
       if b.poison.truncate n ≠ 0 then return .int n .poison
       return .int n (.val (b.val.truncate n))
   | Attribute.byteType { bitwidth := 8 } =>
-      return .byte 8 (← mem.loadByte p 8)
+      return .byte 8 (← mem.loadByte p 8) (mem.loadTags p.address 1)
   | Attribute.byteType { bitwidth := 64 } =>
-      return .byte 64 (← mem.loadByte p 64)
+      return .byte 64 (← mem.loadByte p 64) (mem.loadTags p.address 8)
   | Attribute.llvmPointerType _ =>
-      return .addr (mem.ptrOfByte (← mem.loadByte p 64))
+      return .addr (mem.ptrOfByte (← mem.loadByte p 64) (mem.loadTags p.address 8))
   | _ => none
+
+/--
+  A load that succeeds through a pointer loads the same through its wildcard: it reads the
+  pointer only through one access check and its address.
+-/
+theorem MemoryState.llvmLoad_wildcard_of_ok {mem : MemoryState} {p : Pointer} {type : TypeAttr}
+    {v : RuntimeValue} (h : mem.llvmLoad p type = .ok v) :
+    mem.llvmLoad p.wildcard type = .ok v := by
+  revert h
+  unfold MemoryState.llvmLoad
+  by_cases hnull : p = .null
+  · simp [hnull]
+  simp only [hnull, Pointer.wildcard_ne_null, ↓reduceIte]
+  split <;> (try simp only [MemoryState.load, MemoryState.loadPoison, MemoryState.hasPoison,
+    MemoryState.loadByte, Nat.reduceMod, Nat.reduceDiv, Nat.mul_mod_right, ne_eq,
+    not_true_eq_false, ↓reduceIte, bind_assoc, pure_bind, Interp.bind_bind_self,
+    Pointer.wildcard_address]) <;>
+    first
+      | exact MemoryState.bind_checkAccess_wildcard_of_ok
+      | exact id
 
 /--
   Loads a `w`-bit integer from `p`. It is poison if any bit is, as an integer `llvmLoad`, so

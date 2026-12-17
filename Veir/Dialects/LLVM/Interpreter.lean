@@ -39,12 +39,14 @@ def Llvm.interpretOpCTree {EIn : Type} {E : EIn → Type}
         else
           let (bv : FreezeC (.mk w)) ← CTree.choose (FreezeCIn.mk w)
           return (#[.int w (LLVM.Int.val bv)], mem, none)
-    | .byte w val =>
+    | .byte w val tags =>
         let bv : FreezeC (.mk w) ← CTree.choose (FreezeCIn.mk w)
-        return (#[.byte w (.fromBitVec (val.val ||| (val.poison &&& bv)))], mem, none)
+        return (#[.byte w (.fromBitVec (val.val ||| (val.poison &&& bv))) tags], mem, none)
     | .addr .poison =>
         let address : FreezeC (.mk 64) ← CTree.choose (FreezeCIn.mk 64)
-        return (#[.addr (.val ⟨UInt64.ofBitVec address⟩)], mem, none)
+        -- A frozen poison pointer has an arbitrary address but cannot be dereferenced.
+        let ptr := { Pointer.null with address := UInt64.ofBitVec address }
+        return (#[.addr (.val ptr)], mem, none)
     | .addr (.val p) => return (#[.addr (.val p)], mem, none)
     | _ => fail
   | other =>

@@ -24,7 +24,7 @@ def Conforms (val : RuntimeValue) (ty : TypeAttr) : Prop :=
   match val, ty with
   | .int bw _, ⟨.integerType intType, _⟩ => intType.bitwidth = bw
   | .float type _, ⟨.floatType floatType, _⟩ => floatType = type
-  | .byte bw _, ⟨.byteType byteType, _⟩ => byteType.bitwidth = bw
+  | .byte bw _ _, ⟨.byteType byteType, _⟩ => byteType.bitwidth = bw
   | .int bw _, ⟨.modArithType modArithType, _⟩ => modArithType.modulus.type.bitwidth = bw
   | .int bw _, ⟨.indexType _, _⟩ => bw = IndexType.bitwidth
   | .reg _, ⟨.registerType _, _⟩ => True
@@ -47,7 +47,7 @@ theorem Conforms.integerType :
 @[simp, grind =]
 theorem Conforms.byteType {runtimeValue byteType} :
     Conforms runtimeValue (.of LLVM.ByteType byteType) ↔
-    ∃ val, runtimeValue = .byte byteType.bitwidth val := by
+    ∃ val tags, runtimeValue = .byte byteType.bitwidth val tags := by
   simp only [TypeAttr.of_def, Attribute.of_def, IsAttr.inject, Conforms]
   grind
 

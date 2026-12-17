@@ -10,13 +10,39 @@ public section
 
 namespace Veir
 
+/-- A byte of a pointer representation, numbered from the least significant byte. -/
+structure PointerFragment where
+  pointer : Data.Pointer
+  index : Nat
+deriving DecidableEq, BEq
+
+/-- One optional tag per byte. An empty array represents untagged bits. -/
+abbrev ByteProvenance := Array (Option PointerFragment)
+
+def ByteProvenance.ofPtr : Data.LLVM.Ptr → ByteProvenance
+  | .poison => #[]
+  | .val p => Array.ofFn fun i : Fin 8 => some ⟨p, i.val⟩
+
+/-- Canonicalize untagged bytes so ordinary loads agree with integer bitcasts. -/
+def ByteProvenance.normalize (tags : ByteProvenance) : ByteProvenance :=
+  if tags.any Option.isSome then tags else #[]
+
+/-- Only shifts by whole bytes can transport intact pointer fragments. -/
+def ByteProvenance.shift (tags : ByteProvenance) (width amount : Nat) (left : Bool) :
+    ByteProvenance :=
+  if tags.isEmpty || amount % 8 != 0 || amount >= width then #[] else
+  let n := amount / 8
+  normalize <| Array.ofFn fun i : Fin (width / 8) =>
+    if left && i.val < n then none
+    else tags[if left then i.val - n else i.val + n]?.join
+
 /--
   The type-erased representation of a value used by interpretation and
   compile-time evaluation.
 -/
 inductive RuntimeValue where
 | int (bitwidth : Nat) (value : Data.LLVM.Int bitwidth)
-| byte (bitwidth : Nat) (value : Data.LLVM.Byte bitwidth)
+| byte (bitwidth : Nat) (value : Data.LLVM.Byte bitwidth) (tags : ByteProvenance := #[])
 | float (type : FloatType) (value : Data.Float.FloatValue type.format)
 | addr (value : Data.LLVM.Ptr)
 | reg (value : Data.RISCV.Reg)
@@ -27,7 +53,7 @@ deriving Inhabited, BEq, DecidableEq
 instance : ToString RuntimeValue where
   toString
     | .int _ val => ToString.toString val
-    | .byte _ val => ToString.toString val
+    | .byte _ val _ => ToString.toString val
     | .float _ val => ToString.toString val
     | .addr val => ToString.toString val
     | .reg val => ToString.toString val
@@ -40,7 +66,7 @@ instance : ToString RuntimeValue where
 -/
 def RuntimeValue.isPoison : RuntimeValue → Bool
   | .int _ .poison => true
-  | .byte width value => value.poison == BitVec.allOnes width
+  | .byte width value _ => value.poison == BitVec.allOnes width
   | .addr .poison => true
   | _ => false
 

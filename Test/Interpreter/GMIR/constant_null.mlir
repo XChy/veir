@@ -9,4 +9,4 @@
   }) : () -> ()
 }) : () -> ()
 
-// CHECK: Program output: #[ptr(0)]
+// CHECK: Program output: #[ptr(*, 0)]
