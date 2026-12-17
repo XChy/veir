@@ -23,6 +23,13 @@ def null : Pointer := ⟨some 0, 0⟩
 def addBytes (p : Pointer) (i : Nat) : Pointer :=
   ⟨p.object, p.address + i.toUInt64⟩
 
+/-- Adding `a` and then `b` bytes adds `a + b` bytes, as the address wraps around. -/
+theorem addBytes_addBytes (p : Pointer) (a b : BitVec 64) :
+    (p.addBytes a.toNat).addBytes b.toNat = p.addBytes (a + b).toNat := by
+  simp only [addBytes, Pointer.mk.injEq, true_and, ← UInt64.toNat_inj, UInt64.toNat_add, Nat.toUInt64_eq,
+    UInt64.toNat_ofNat', BitVec.toNat_add]
+  omega
+
 /-- The pointer at `p`'s address that has no provenance. -/
 def wildcard (p : Pointer) : Pointer := ⟨none, p.address⟩
 
@@ -59,6 +66,17 @@ def isRefinedBy (p p' : Pointer) : Prop := p' = p ∨ p' = p.wildcard
 
 @[simp, grind =]
 theorem isRefinedBy_iff {p p' : Pointer} : p ⊒ p' ↔ p' = p ∨ p' = p.wildcard := Iff.rfl
+
+/-- A refinement of a pointer has the same address as the pointer. -/
+theorem isRefinedBy.address_eq {p p' : Pointer} (h : p ⊒ p') : p'.address = p.address := by
+  rcases h with rfl | rfl <;> rfl
+
+/-- The pointers `i` bytes past a pointer and past its refinement refine. -/
+theorem isRefinedBy.addBytes {p p' : Pointer} (h : p ⊒ p') (i : Nat) :
+    p.addBytes i ⊒ p'.addBytes i := by
+  rcases h with rfl | rfl
+  · exact Or.inl rfl
+  · exact Or.inr rfl
 
 instance : ToString Pointer where
   toString p := match p.object with

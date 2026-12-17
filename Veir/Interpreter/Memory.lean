@@ -102,6 +102,10 @@ def MemoryState.pointerToGlobal (mem : MemoryState) (symbol : String) : Option P
   let obj ← mem.objects[i]?
   return ⟨some i, obj.base⟩
 
+/-- The global whose object starts at `p`, if the memory has one. -/
+def MemoryState.globalAt? (mem : MemoryState) (p : Pointer) : Option String :=
+  mem.globals.keys.find? (mem.pointerToGlobal · = some p)
+
 /--
   The size of an `alloca` in bytes as a 64-bit value. An `alloca` has no way
   to report failure, so a size that does not fit in the address space is
@@ -249,10 +253,11 @@ def MemoryState.llvmStore (mem : MemoryState) (p : Pointer) (val : RuntimeValue)
   if p = .null then Interp.ub none else
   match val with
   | .int n v =>
-      -- An integer takes the fewest whole bytes that hold it; the bits past it are poison.
+      -- An integer takes the fewest whole bytes that hold it. Defined values have zero padding;
+      -- storing poison poisons the padding too, as a zero extension followed by a byte-sized store.
       let w := 8 * ((n + 7) / 8)
       match v with
-      | .val v => mem.storeBits p (v.setWidth w) (BitVec.allOnes w <<< n)
+      | .val v => mem.storeBits p (v.setWidth w) 0
       | .poison => mem.empoison p (w / 8)
   | .byte 8 v tags =>
       mem.store p (ByteArray.empty.push (UInt8.ofBitVec v.val))
@@ -300,6 +305,22 @@ def MemoryState.loadByte (mem : MemoryState) (p : Pointer) (w : Nat)
   return ⟨val &&& ~~~poison, poison, by ext; simp⟩
 
 /--
+  Loads a `w`-bit integer from `p`. It is poison if any of the accessed bits is poison, so
+  translating `llvm.load` to `g_load` is exact, and splitting a `g_load` is a refinement. A width
+  that is not a multiple of 8 reads the fewest whole bytes that hold it and truncates with `nuw`:
+  nonzero or poison padding makes the result poison, as in LLVM's load semantics.
+  Yields UB if the access is out of bounds or `p` is null.
+-/
+def MemoryState.intLoad (mem : MemoryState) (p : Pointer) (w : Nat)
+    : Interp (Data.LLVM.Int w) := do
+  if p = .null then Interp.ub none else
+  if hw : w % 8 = 0 then
+    return (← mem.loadByte p w).toInt
+  else
+    let b ← mem.loadByte p (8 * ((w + 7) / 8))
+    return b.toInt.trunc w (nuw := true) (_h := by omega)
+
+/--
   Load an LLVM value from the given memory address.
   Yields UB if access is out of bounds or the address is 0.
 
@@ -335,10 +356,7 @@ def MemoryState.llvmLoad (mem : MemoryState) (p : Pointer) (type : TypeAttr)
       if ← mem.hasPoison p 8 then return .int 64 .poison
       return .int 64 (.val (BitVec.ofNat 64 ba.toUInt64LE!.toNat))
   | Attribute.integerType { bitwidth := n, .. } =>
-      -- The bits past the `n` bits of the value, up to the next whole byte, are ignored.
-      let b ← mem.loadByte p (8 * ((n + 7) / 8))
-      if b.poison.truncate n ≠ 0 then return .int n .poison
-      return .int n (.val (b.val.truncate n))
+      return .int n (← mem.intLoad p n)
   | Attribute.byteType { bitwidth := 8 } =>
       return .byte 8 (← mem.loadByte p 8) (mem.loadTags p.address 1)
   | Attribute.byteType { bitwidth := 64 } =>
@@ -359,23 +377,15 @@ theorem MemoryState.llvmLoad_wildcard_of_ok {mem : MemoryState} {p : Pointer} {t
   by_cases hnull : p = .null
   · simp [hnull]
   simp only [hnull, Pointer.wildcard_ne_null, ↓reduceIte]
-  split <;> (try simp only [MemoryState.load, MemoryState.loadPoison, MemoryState.hasPoison,
+  split <;> (try simp only [MemoryState.intLoad, hnull, Pointer.wildcard_ne_null, ↓reduceIte])
+  all_goals try split
+  all_goals (try simp only [*, MemoryState.load, MemoryState.loadPoison, MemoryState.hasPoison,
     MemoryState.loadByte, Nat.reduceMod, Nat.reduceDiv, Nat.mul_mod_right, ne_eq,
     not_true_eq_false, ↓reduceIte, bind_assoc, pure_bind, Interp.bind_bind_self,
     Pointer.wildcard_address]) <;>
     first
       | exact MemoryState.bind_checkAccess_wildcard_of_ok
       | exact id
-
-/--
-  Loads a `w`-bit integer from `p`. It is poison if any bit is, as an integer `llvmLoad`, so
-  translating `llvm.load` to `g_load` is exact, and splitting a `g_load` is a refinement.
-  Yields UB if the access is out of bounds or `p` is null.
--/
-def MemoryState.intLoad (mem : MemoryState) (p : Pointer) (w : Nat)
-    : Interp (Data.LLVM.Int w) := do
-  if p = .null then Interp.ub none else
-  return (← mem.loadByte p w).toInt
 
 /-- The type `b8`, which keeps the poison bits of a byte loaded from memory. -/
 def byte8Type : TypeAttr := TypeAttr.of LLVM.ByteType ⟨8⟩

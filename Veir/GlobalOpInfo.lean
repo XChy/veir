@@ -15,7 +15,7 @@ public section
   A type family that maps an operation code to the type of its properties.
   For operations that do not have any properties, the type is `Unit`.
 -/
-@[expose, implicit_reducible, properties_of]
+@[expose, implicit_reducible, single_eq, properties_of]
 def _propertiesOf (opCode : OpCode) : Type :=
 match opCode with
 | .arith op => Arith.propertiesOf op
@@ -24,6 +24,7 @@ match opCode with
 | .riscv_cf op => Riscv_Cf.propertiesOf op
 | .riscv_stack op => Riscv_Stack.propertiesOf op
 | .rv64 op => Rv64.propertiesOf op
+| .riscv_regalloc op => Riscv_RegAlloc.propertiesOf op
 | .mod_arith op => Mod_Arith.propertiesOf op
 | .cf op => Cf.propertiesOf op
 | .comb op => Comb.propertiesOf op
@@ -49,7 +50,7 @@ match opCode with
   What are the memory effects of an operation with this opcode and these
   properties?
 -/
-@[get_effects]
+@[single_eq, get_effects]
 def OpCode.getEffects (opCode : OpCode) (props : _propertiesOf opCode) : MemoryEffects :=
   match opCode, props with
   | .arith op, props => Arith.getEffects op props
@@ -58,6 +59,7 @@ def OpCode.getEffects (opCode : OpCode) (props : _propertiesOf opCode) : MemoryE
   | .riscv_cf op, props => Riscv_Cf.getEffects op props
   | .riscv_stack op, props => Riscv_Stack.getEffects op props
   | .rv64 op, props => Rv64.getEffects op props
+  | .riscv_regalloc op, props => Riscv_RegAlloc.getEffects op props
   | .mod_arith op, props => Mod_Arith.getEffects op props
   | .cf op, props => Cf.getEffects op props
   | .comb op, props => Comb.getEffects op props
@@ -80,6 +82,7 @@ def OpCode.getEffects (opCode : OpCode) (props : _propertiesOf opCode) : MemoryE
   | .smt op, props => SMT.getEffects op props
 
 /-- Delegate folding to the operation's dialect-local `HasOpInfo` instance. -/
+@[single_eq]
 def OpCode.tryFold (opCode : OpCode) (props : _propertiesOf opCode)
     (resultTypes : Array TypeAttr) (constantOperands : Array (Option RuntimeValue)) :
     Option (Array FoldDecision) :=
@@ -90,6 +93,7 @@ def OpCode.tryFold (opCode : OpCode) (props : _propertiesOf opCode)
   | .riscv_cf op, props => HasOpInfo.tryFold op props resultTypes constantOperands
   | .riscv_stack op, props => HasOpInfo.tryFold op props resultTypes constantOperands
   | .rv64 op, props => HasOpInfo.tryFold op props resultTypes constantOperands
+  | .riscv_regalloc op, props => HasOpInfo.tryFold op props resultTypes constantOperands
   | .mod_arith op, props => HasOpInfo.tryFold op props resultTypes constantOperands
   | .cf op, props => HasOpInfo.tryFold op props resultTypes constantOperands
   | .comb op, props => HasOpInfo.tryFold op props resultTypes constantOperands
@@ -114,6 +118,7 @@ def OpCode.tryFold (opCode : OpCode) (props : _propertiesOf opCode)
 /--
   Return the kind of the region with the given index inside this operation.
 -/
+@[single_eq]
 def OpCode.getRegionKind (opCode : OpCode) (index : Nat) : RegionKind :=
   match opCode with
   | .arith op => HasOpInfo.getRegionKind op index
@@ -122,6 +127,7 @@ def OpCode.getRegionKind (opCode : OpCode) (index : Nat) : RegionKind :=
   | .riscv_cf op => HasOpInfo.getRegionKind op index
   | .riscv_stack op => HasOpInfo.getRegionKind op index
   | .rv64 op => HasOpInfo.getRegionKind op index
+  | .riscv_regalloc op => HasOpInfo.getRegionKind op index
   | .mod_arith op => HasOpInfo.getRegionKind op index
   | .cf op => HasOpInfo.getRegionKind op index
   | .comb op => HasOpInfo.getRegionKind op index
@@ -147,6 +153,7 @@ def OpCode.getRegionKind (opCode : OpCode) (index : Nat) : RegionKind :=
   Whether definitions in the indexed region of this opcode must dominate
   their uses.
 -/
+@[single_eq]
 def OpCode.hasSSADominance (opCode : OpCode) (index : Nat) : Bool :=
   match opCode with
   | .arith op => Arith.hasSSADominance op index
@@ -155,6 +162,7 @@ def OpCode.hasSSADominance (opCode : OpCode) (index : Nat) : Bool :=
   | .riscv_cf op => Riscv_Cf.hasSSADominance op index
   | .riscv_stack op => Riscv_Stack.hasSSADominance op index
   | .rv64 op => Rv64.hasSSADominance op index
+  | .riscv_regalloc op => Riscv_RegAlloc.hasSSADominance op index
   | .mod_arith op => Mod_Arith.hasSSADominance op index
   | .cf op => Cf.hasSSADominance op index
   | .comb op => Comb.hasSSADominance op index
@@ -181,6 +189,7 @@ def OpCode.hasSSADominance (opCode : OpCode) (index : Nat) : Bool :=
   that each of its blocks ends in a terminator. Dialects that do not say
   otherwise inherit the `HasOpInfo` default of `false`.
 -/
+@[single_eq]
 def OpCode.hasNoTerminator (opCode : OpCode) (index : Nat) : Bool :=
   match opCode with
   | .arith op => HasOpInfo.hasNoTerminator op index
@@ -189,6 +198,7 @@ def OpCode.hasNoTerminator (opCode : OpCode) (index : Nat) : Bool :=
   | .riscv_cf op => HasOpInfo.hasNoTerminator op index
   | .riscv_stack op => HasOpInfo.hasNoTerminator op index
   | .rv64 op => HasOpInfo.hasNoTerminator op index
+  | .riscv_regalloc op => HasOpInfo.hasNoTerminator op index
   | .mod_arith op => HasOpInfo.hasNoTerminator op index
   | .cf op => HasOpInfo.hasNoTerminator op index
   | .comb op => HasOpInfo.hasNoTerminator op index
@@ -211,6 +221,7 @@ def OpCode.hasNoTerminator (opCode : OpCode) (index : Nat) : Bool :=
   | .smt op => HasOpInfo.hasNoTerminator op index
 
 /-- Whether this opcode carries MLIR's `IsolatedFromAbove` trait. -/
+@[single_eq]
 def OpCode.isIsolatedFromAbove (opCode : OpCode) : Bool :=
   match opCode with
   | .arith op => HasOpInfo.isIsolatedFromAbove op
@@ -219,6 +230,7 @@ def OpCode.isIsolatedFromAbove (opCode : OpCode) : Bool :=
   | .riscv_cf op => HasOpInfo.isIsolatedFromAbove op
   | .riscv_stack op => HasOpInfo.isIsolatedFromAbove op
   | .rv64 op => HasOpInfo.isIsolatedFromAbove op
+  | .riscv_regalloc op => HasOpInfo.isIsolatedFromAbove op
   | .mod_arith op => HasOpInfo.isIsolatedFromAbove op
   | .cf op => HasOpInfo.isIsolatedFromAbove op
   | .comb op => HasOpInfo.isIsolatedFromAbove op
@@ -241,6 +253,7 @@ def OpCode.isIsolatedFromAbove (opCode : OpCode) : Bool :=
   | .smt op => HasOpInfo.isIsolatedFromAbove op
 
 /-- Whether this opcode carries MLIR's `SymbolTable` trait. -/
+@[single_eq]
 def OpCode.isSymbolTable (opCode : OpCode) : Bool :=
   match opCode with
   | .arith op => HasOpInfo.isSymbolTable op
@@ -249,6 +262,7 @@ def OpCode.isSymbolTable (opCode : OpCode) : Bool :=
   | .riscv_cf op => HasOpInfo.isSymbolTable op
   | .riscv_stack op => HasOpInfo.isSymbolTable op
   | .rv64 op => HasOpInfo.isSymbolTable op
+  | .riscv_regalloc op => HasOpInfo.isSymbolTable op
   | .mod_arith op => HasOpInfo.isSymbolTable op
   | .cf op => HasOpInfo.isSymbolTable op
   | .comb op => HasOpInfo.isSymbolTable op
@@ -274,7 +288,7 @@ def OpCode.isSymbolTable (opCode : OpCode) : Bool :=
   Does this OpCode count as an MLIR basic block terminator? Dialects that do
   not say otherwise inherit the `HasOpInfo` default of `false`.
 -/
-@[is_terminator]
+@[single_eq, is_terminator]
 def OpCode.isTerminator (opCode : OpCode) : Bool :=
   match opCode with
   | .arith op => HasOpInfo.isTerminator op
@@ -283,6 +297,7 @@ def OpCode.isTerminator (opCode : OpCode) : Bool :=
   | .riscv_cf op => HasOpInfo.isTerminator op
   | .riscv_stack op => HasOpInfo.isTerminator op
   | .rv64 op => HasOpInfo.isTerminator op
+  | .riscv_regalloc op => HasOpInfo.isTerminator op
   | .mod_arith op => HasOpInfo.isTerminator op
   | .cf op => HasOpInfo.isTerminator op
   | .comb op => HasOpInfo.isTerminator op
@@ -312,6 +327,7 @@ def OpCode.isTerminator (opCode : OpCode) : Bool :=
   This is the analogue of MLIR's `ConstantLike` op trait, which likewise
   covers `llvm.mlir.poison`: poison is a perfectly good constant.
 -/
+@[single_eq]
 def OpCode.isConstantLike (opCode : OpCode) : Bool :=
   match opCode with
   | .arith op => Arith.isConstantLike op
@@ -320,6 +336,7 @@ def OpCode.isConstantLike (opCode : OpCode) : Bool :=
   | .riscv_cf op => Riscv_Cf.isConstantLike op
   | .riscv_stack op => Riscv_Stack.isConstantLike op
   | .rv64 op => Rv64.isConstantLike op
+  | .riscv_regalloc op => Riscv_RegAlloc.isConstantLike op
   | .mod_arith op => Mod_Arith.isConstantLike op
   | .cf op => Cf.isConstantLike op
   | .comb op => Comb.isConstantLike op
@@ -345,6 +362,7 @@ def OpCode.isConstantLike (opCode : OpCode) : Bool :=
   Does an operation with this opcode produce a wholly poisoned result whenever
   any one of its operands is wholly poison?
 -/
+@[single_eq]
 def OpCode.propagatesPoison (opCode : OpCode) : Bool :=
   match opCode with
   | .arith op => HasOpInfo.propagatesPoison op
@@ -353,6 +371,7 @@ def OpCode.propagatesPoison (opCode : OpCode) : Bool :=
   | .riscv_cf op => HasOpInfo.propagatesPoison op
   | .riscv_stack op => HasOpInfo.propagatesPoison op
   | .rv64 op => HasOpInfo.propagatesPoison op
+  | .riscv_regalloc op => HasOpInfo.propagatesPoison op
   | .mod_arith op => HasOpInfo.propagatesPoison op
   | .cf op => HasOpInfo.propagatesPoison op
   | .comb op => HasOpInfo.propagatesPoison op
@@ -374,6 +393,7 @@ def OpCode.propagatesPoison (opCode : OpCode) : Bool :=
   | .tensor op => HasOpInfo.propagatesPoison op
   | .smt op => SMT.propagatesPoison op
 
+@[single_eq]
 def Properties.fromAttrDict (opCode : OpCode) (attrDict : Std.HashMap ByteArray Attribute) :
     Except String (_propertiesOf opCode) :=
   match opCode with
@@ -383,6 +403,7 @@ def Properties.fromAttrDict (opCode : OpCode) (attrDict : Std.HashMap ByteArray 
   | .riscv_cf op => Riscv_Cf.fromAttrDict op attrDict
   | .riscv_stack op => Riscv_Stack.fromAttrDict op attrDict
   | .rv64 op => Rv64.fromAttrDict op attrDict
+  | .riscv_regalloc op => Riscv_RegAlloc.fromAttrDict op attrDict
   | .mod_arith op => Mod_Arith.fromAttrDict op attrDict
   | .cf op => Cf.fromAttrDict op attrDict
   | .comb op => Comb.fromAttrDict op attrDict
@@ -407,6 +428,7 @@ def Properties.fromAttrDict (opCode : OpCode) (attrDict : Std.HashMap ByteArray 
 /--
   Converts the properties of an operation into a dictionary of attributes.
 -/
+@[single_eq]
 def Properties.toAttrDict
     (opCode : OpCode) (props : _propertiesOf opCode) :
     Std.HashMap ByteArray Attribute :=
@@ -417,6 +439,7 @@ def Properties.toAttrDict
   | .riscv_cf op, props => Riscv_Cf.toAttrDict op props
   | .riscv_stack op, props => Riscv_Stack.toAttrDict op props
   | .rv64 op, props => Rv64.toAttrDict op props
+  | .riscv_regalloc op, props => Riscv_RegAlloc.toAttrDict op props
   | .mod_arith op, props => Mod_Arith.toAttrDict op props
   | .cf op, props => Cf.toAttrDict op props
   | .comb op, props => Comb.toAttrDict op props
@@ -446,6 +469,7 @@ instance : IsOpCode OpCode where
   toAttrDict := Properties.toAttrDict
 
 /-- Symbol-interface information assembled from the registered dialects. -/
+@[single_eq]
 def OpCode.symbolInterface? (opCode : OpCode) : Option (SymbolOpInterface (_propertiesOf opCode)) :=
   match opCode with
   | .arith op => HasOpInfo.symbolInterface? op
@@ -454,6 +478,7 @@ def OpCode.symbolInterface? (opCode : OpCode) : Option (SymbolOpInterface (_prop
   | .riscv_cf op => HasOpInfo.symbolInterface? op
   | .riscv_stack op => HasOpInfo.symbolInterface? op
   | .rv64 op => HasOpInfo.symbolInterface? op
+  | .riscv_regalloc op => HasOpInfo.symbolInterface? op
   | .mod_arith op => HasOpInfo.symbolInterface? op
   | .cf op => HasOpInfo.symbolInterface? op
   | .comb op => HasOpInfo.symbolInterface? op
@@ -476,6 +501,7 @@ def OpCode.symbolInterface? (opCode : OpCode) : Option (SymbolOpInterface (_prop
   | .smt op => HasOpInfo.symbolInterface? op
 
 /-- Function-interface information assembled from the registered dialects. -/
+@[single_eq]
 def OpCode.functionInterface? (opCode : OpCode) : Option (FunctionOpInterface (_propertiesOf opCode)) :=
   match opCode with
   | .arith op => HasOpInfo.functionInterface? op
@@ -484,6 +510,7 @@ def OpCode.functionInterface? (opCode : OpCode) : Option (FunctionOpInterface (_
   | .riscv_cf op => HasOpInfo.functionInterface? op
   | .riscv_stack op => HasOpInfo.functionInterface? op
   | .rv64 op => HasOpInfo.functionInterface? op
+  | .riscv_regalloc op => HasOpInfo.functionInterface? op
   | .mod_arith op => HasOpInfo.functionInterface? op
   | .cf op => HasOpInfo.functionInterface? op
   | .comb op => HasOpInfo.functionInterface? op
@@ -520,6 +547,7 @@ theorem OpCode.functionInterface_getSymName_isSome {opCode : OpCode}
   cases opCode <;> exact HasOpInfo.functionInterface_getSymName_isSome h hs
 
 /-- Branch-interface information assembled from the registered dialects. -/
+@[single_eq]
 def OpCode.branchOpInterface?
     (opCode : OpCode) : Option (BranchOpInterface (_propertiesOf opCode)) :=
   match opCode with
@@ -529,6 +557,7 @@ def OpCode.branchOpInterface?
   | .riscv_cf op => HasOpInfo.branchOpInterface? op
   | .riscv_stack op => HasOpInfo.branchOpInterface? op
   | .rv64 op => HasOpInfo.branchOpInterface? op
+  | .riscv_regalloc op => HasOpInfo.branchOpInterface? op
   | .mod_arith op => HasOpInfo.branchOpInterface? op
   | .cf op => HasOpInfo.branchOpInterface? op
   | .comb op => HasOpInfo.branchOpInterface? op
@@ -551,6 +580,7 @@ def OpCode.branchOpInterface?
   | .smt op => HasOpInfo.branchOpInterface? op
 
 /-- Call-interface information assembled from the registered dialects. -/
+@[single_eq]
 def OpCode.callOpInterface?
     (opCode : OpCode) : Option (CallOpInterface (_propertiesOf opCode)) :=
   match opCode with
@@ -560,6 +590,7 @@ def OpCode.callOpInterface?
   | .riscv_cf op => HasOpInfo.callOpInterface? op
   | .riscv_stack op => HasOpInfo.callOpInterface? op
   | .rv64 op => HasOpInfo.callOpInterface? op
+  | .riscv_regalloc op => HasOpInfo.callOpInterface? op
   | .mod_arith op => HasOpInfo.callOpInterface? op
   | .cf op => HasOpInfo.callOpInterface? op
   | .comb op => HasOpInfo.callOpInterface? op
@@ -584,6 +615,7 @@ def OpCode.callOpInterface?
 #generate_has_dialect_instances OpCode
 
 /-- Unconditional-branch replacements assembled from the registered dialects. -/
+@[single_eq]
 def OpCode.unconditionalBranch? (opCode : OpCode) (props : propertiesOf opCode) :
     Option (OpKind OpCode) :=
   match opCode, props with
@@ -593,6 +625,7 @@ def OpCode.unconditionalBranch? (opCode : OpCode) (props : propertiesOf opCode) 
   | .riscv_cf op, props => lift op props
   | .riscv_stack op, props => lift op props
   | .rv64 op, props => lift op props
+  | .riscv_regalloc op, props => lift op props
   | .mod_arith op, props => lift op props
   | .cf op, props => lift op props
   | .comb op, props => lift op props
@@ -619,7 +652,7 @@ where
     let ⟨branch, branchProps⟩ ← HasOpInfo.unconditionalBranch? op props
     return Materialized.of branch branchProps
 
-@[expose]
+@[expose, single_eq]
 def OpCode.verifyLocalInvariants (opCode : OpCode) (op : OperationPtr)
     (ctx : WfIRContext OpCode) (opIn : op.InBounds ctx.raw) : Except String Unit :=
   match opCode with
@@ -639,6 +672,7 @@ def OpCode.verifyLocalInvariants (opCode : OpCode) (op : OperationPtr)
   | .gmir opType => GMIR.verifyLocalInvariants opType op ctx opIn
   | .gmir_riscv opType => GMIR_RISCV.verifyLocalInvariants opType op ctx opIn
   | .rv64 opType => Rv64.verifyLocalInvariants opType op ctx opIn
+  | .riscv_regalloc opType => Riscv_RegAlloc.verifyLocalInvariants opType op ctx opIn
   | .comb opType => Comb.verifyLocalInvariants opType op ctx opIn
   | .hw opType => HW.verifyLocalInvariants opType op ctx opIn
   | .verif opType => Verif.verifyLocalInvariants opType op ctx opIn
@@ -652,6 +686,7 @@ def OpCode.verifyLocalInvariants (opCode : OpCode) (op : OperationPtr)
   | .smt opType => SMT.verifyLocalInvariants opType op ctx opIn
 
 /-- Delegate commutativity to the operation's dialect-local `HasOpInfo` instance. -/
+@[single_eq]
 def OpCode.isCommutative (opCode : OpCode) : Bool :=
   match opCode with
   | .arith op => HasOpInfo.isCommutative op
@@ -660,6 +695,7 @@ def OpCode.isCommutative (opCode : OpCode) : Bool :=
   | .riscv_cf op => HasOpInfo.isCommutative op
   | .riscv_stack op => HasOpInfo.isCommutative op
   | .rv64 op => HasOpInfo.isCommutative op
+  | .riscv_regalloc op => HasOpInfo.isCommutative op
   | .mod_arith op => HasOpInfo.isCommutative op
   | .cf op => HasOpInfo.isCommutative op
   | .comb op => HasOpInfo.isCommutative op
@@ -707,6 +743,7 @@ Ask the dialect of `opCode` how to represent a folded
 constant. Dialects without a materializer, and values a dialect cannot
 represent, decline to fold.
 -/
+@[single_eq]
 def OpCode.materializeConstant (opCode : OpCode) (value : RuntimeValue)
     (type : TypeAttr) : Option (Materialized OpCode) := do
   let materialized ←
@@ -721,7 +758,8 @@ def OpCode.materializeConstant (opCode : OpCode) (value : RuntimeValue)
     | .gmir op => GMIR.materializeConstant op value type
     -- Listed rather than folded into a catch-all so that adding a dialect
     -- fails to compile until it decides how, or whether, to materialize.
-    | .riscv_cf _ | .riscv_stack _ | .rv64 _ | .gmir_riscv _ | .cf _ | .builtin _
+    | .riscv_cf _ | .riscv_stack _ | .rv64 _ | .riscv_regalloc _ | .gmir_riscv _ | .cf _
+    | .builtin _
     | .verif _
     | .func _ | .datapath _ | .pdl _ | .test _ | .cir _ | .io _ | .include _
     | .function _ | .seq _ | .tensor _ | .smt _ => none

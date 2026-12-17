@@ -24,8 +24,9 @@ namespace Veir
 Interprets an LLVM operation using CTrees.
 Fallback to the `Interp` based interpreter for operations that do not rely on non-determinism.
 -/
+@[single_eq]
 def Llvm.interpretOpCTree {EIn : Type} {E : EIn → Type}
-    [ErrorE -< E] [UBE -< E] (opType : Veir.Llvm) (properties : propertiesOf opType)
+    [CallE -< E] [ErrorE -< E] [UBE -< E] (opType : Veir.Llvm) (properties : propertiesOf opType)
     (resultTypes : Array TypeAttr) (operands : Array RuntimeValue) (blockOperands : Array BlockPtr)
     (mem : MemoryState) (layout : DataLayout := .riscv64)
     : CTree E FreezeC (((Array RuntimeValue) × MemoryState × Option ControlFlowAction)) :=
@@ -41,7 +42,7 @@ def Llvm.interpretOpCTree {EIn : Type} {E : EIn → Type}
           return (#[.int w (LLVM.Int.val bv)], mem, none)
     | .byte w val tags =>
         let bv : FreezeC (.mk w) ← CTree.choose (FreezeCIn.mk w)
-        return (#[.byte w (.fromBitVec (val.val ||| (val.poison &&& bv))) tags], mem, none)
+        return (#[.byte w (.fromBitVec (val.fillPoison bv)) tags], mem, none)
     | .addr .poison =>
         let address : FreezeC (.mk 64) ← CTree.choose (FreezeCIn.mk 64)
         -- A frozen poison pointer has an arbitrary address but cannot be dereferenced.
@@ -49,6 +50,7 @@ def Llvm.interpretOpCTree {EIn : Type} {E : EIn → Type}
         return (#[.addr (.val ptr)], mem, none)
     | .addr (.val p) => return (#[.addr (.val p)], mem, none)
     | _ => fail
+  | .call => interpretCall Llvm.callInterface properties operands mem
   | other =>
     monadLift (Llvm.interpretOp' other properties resultTypes operands blockOperands mem layout)
 

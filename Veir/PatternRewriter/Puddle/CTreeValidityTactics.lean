@@ -54,13 +54,29 @@ elab "checkPuddleSimpTactic" : tactic => do
           check decl.type
           if let some value := decl.value? then check value
 
+/--
+Discharge the structural CTree validity obligations, leaving semantic preservation.
+
+`simpPuddleValid (split := [x, y])` runs `cases` on the listed variables when
+checking structural well-formedness. Semantic preservation keeps the choices
+symbolic. By default no variables are split.
+-/
+syntax "simpPuddleValid" (" (" &"split" " := " "[" ident,* "]" ")")? : tactic
+
 open Lean Elab Tactic in
-/-- Discharge the structural CTree validity obligations, leaving semantic preservation. -/
-elab "simpPuddleValid" : tactic => withMainContext do
+elab_rules : tactic
+| `(tactic| simpPuddleValid $[(split := [$choices:ident,*])]?) => withMainContext do
   unless (← getMainTarget).isAppOf ``Pattern.Valid do
     throwError "expected a CTree pattern validity goal"
+  /- Create the tactic to split the listed variables. -/
+  let mut splitChoices ← `(tactic| skip)
+  if let some choices := choices then
+    for choice in choices.getElems do
+      splitChoices ← `(tactic| $splitChoices <;> cases $choice:ident)
+
   evalTactic (← `(tactic| (
-    unfoldPuddleBuilder
+    /- The pattern may already be normalized, e.g. by `cbv`. -/
+    try unfoldPuddleBuilder
     constructor
     · conv => arg 1; cbv
       /- Eliminate empty-list quantifiers before unfolding opcode metadata. -/
@@ -68,7 +84,9 @@ elab "simpPuddleValid" : tactic => withMainContext do
         false_implies, implies_true]
       simp [get_effects, is_terminator]
     · cbv
-    · open scoped Veir.Puddle.PuddleCbv in cbv
+    · /- When checking for structural validity,
+         split the listed variables and prove each case. -/
+      $splitChoices <;> open scoped Veir.Puddle.PuddleCbv in cbv
     /- Normalize semantic plumbing while keeping operation denotations opaque. -/
     simp only [Pattern.PreservesSemantics, MatchProg.Models,
       Veir.Puddle.MatchProg.bindingDecls, List.partition_eq_filter_filter,
@@ -94,6 +112,8 @@ elab "simpPuddleValid" : tactic => withMainContext do
       List.size_toArray, List.length_cons, List.length_nil,
       List.getElem_toArray, List.getElem_cons_zero, List.getElem_cons_succ,
       Array.toList_push, Array.emptyWithCapacity, Array.size_map, Array.size_range,
+      /- Resolve builders that replace one handle of a concrete handle array. -/
+      Array.toList_set!, Array.toList_setIfInBounds, List.set_cons_zero, List.set_cons_succ, List.set_nil,
       getElem!_pos, Array.getElem_map, Array.getElem_range,
       List.mapM_cons, List.mapM_nil, Option.pure_def, Option.bind_eq_bind, Option.bind_some,
       Option.bind_fun_some, Nat.add_zero, Nat.reduceAdd, Nat.reduceEqDiff, Nat.reduceLT,
@@ -103,7 +123,11 @@ elab "simpPuddleValid" : tactic => withMainContext do
       not_false_eq_true, not_true_eq_false, ne_eq, Handle.mk.injEq, reduceCtorEq,
       ↓reduceIte, ↓reduceDIte, forall_const,
       and_true, and_imp, not_imp, Classical.not_forall, not_exists, not_and, exists_and_left,
-      forall_exists_index, forall_apply_eq_imp_iff]
+      forall_exists_index, forall_apply_eq_imp_iff,
+      /- Look up both branches of a conditional handle and keep the choice inside `some`. -/
+      ↓apply_ite (SemanticAssignment.getValue _), ↓apply_ite (SemanticAssignment.getValueType _),
+      ↓apply_ite (SemanticAssignment.getType _), ↓apply_ite (SemanticAssignment.getProperty _),
+      ← apply_ite some, ite_self]
     checkPuddleSimpTactic)))
 
 end

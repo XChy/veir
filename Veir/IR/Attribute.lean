@@ -5,6 +5,7 @@ public import Veir.Data.Float
 public import Lean.Elab.Command
 public import Std.Data.Iterators.Producers.Array
 
+public meta import Veir.Meta.SingleEq
 meta import Veir.Meta.Deriving
 
 /-!
@@ -115,12 +116,26 @@ end FloatType
 
 
 /--
-  A register type is an integer type with width 64;
-  Negative indices represent unbounded virtual registers;
-  non-negative indices `0–31` represent the 32 architectural registers.
+  There are different types of registers:
+  int: integer registers (x0 to x31)
+  stack: virtual type of register that represents a slot on the stack, eventually lowered to actual memory operations
+-/
+inductive RegisterClass where
+  | int
+  | stack
+deriving Inhabited, Repr, DecidableEq, Hashable
+
+/-- Registers hold 64 bit values.
+  Negative indices represent unbounded virtual registers.
+  Non-negative indices represent the architectural registers.
 -/
 structure RegisterType where
-  index: Option Int := none
+  /--
+  Currently, we chose int as default RegisterType, since VeIR only supports integer registers.
+  TODO: update when more registers are available.
+ -/
+  cls   : RegisterClass := .int
+  index : Option Int := none
 deriving Inhabited, Repr, DecidableEq, Hashable
 
 /-- The MLIR builtin `index` type. -/
@@ -288,6 +303,14 @@ deriving Inhabited, Repr, DecidableEq, Hashable
   DLTI data layout spec attribute, e.g. `#dlti.dl_spec<i64 = dense<64> : vector<2xi64>>`.
 -/
 structure DlSpecAttr where
+  value : String
+deriving Inhabited, Repr, DecidableEq, Hashable
+
+/--
+  Vector combining kind attribute, e.g. `#vector.kind<add>`. Names the reduction
+  operator used by the vector dialect (`add`, `mul`, `maxnumf`, ...).
+-/
+structure VectorKindAttr where
   value : String
 deriving Inhabited, Repr, DecidableEq, Hashable
 
@@ -616,11 +639,17 @@ end Seq
 mutual
 
 /--
-  A builtin fixed-size vector type.
+  A builtin vector type, fixed-size or scalable.
 
   The shape contains one entry per dimension, and `elementType` is expected to
   be a valid vector element type. For example, `vector<2x4xi32>` is represented
   by shape `#[2, 4]` and element type `i32`.
+
+  `scalableDims` marks the scalable dimensions, whose size is the shape entry
+  multiplied by the runtime constant `vscale`: `vector<[4]xi32>` has shape
+  `#[4]` and scalable dimensions `#[true]`. To keep the representation unique,
+  `scalableDims` is empty when no dimension is scalable, and has one entry per
+  dimension otherwise.
 
   The element-type invariant is not proof-enforced in VeIR; MLIR enforces it
   through `VectorElementTypeInterface`.
@@ -628,6 +657,7 @@ mutual
 structure VectorType where
   shape : Array Nat
   elementType : Attribute
+  scalableDims : Array Bool := #[]
 
 /--
   A builtin ranked tensor type with a static shape.
@@ -728,6 +758,14 @@ structure Match.OptionalType where
   innerType : Attribute
 
 /--
+  The `!seq.immutable<T>` type from CIRCT's seq dialect: a value of type `T` fixed at
+  initialization, as produced by `seq.initial`. Like `Match.OptionalType`, it wraps an
+  arbitrary type, so it lives in the mutual block with `Attribute`.
+-/
+structure Seq.ImmutableType where
+  innerType : Attribute
+
+/--
   An attribute from an unknown dialect, kept as its source text.
   It can be either a type attribute or a non-type attribute.
 
@@ -792,6 +830,8 @@ inductive Attribute
 | targetFeaturesAttr (attr : TargetFeaturesAttr)
 /-- DLTI data layout spec attribute -/
 | dlSpecAttr (attr : DlSpecAttr)
+/-- Vector combining kind attribute -/
+| vectorKindAttr (attr : VectorKindAttr)
 /-- Register type -/
 | registerType (type : RegisterType)
 /-- Register attribute -/
@@ -870,6 +910,8 @@ inductive Attribute
 | seqClockType (type : Seq.ClockType)
 /-- CIRCT seq FIRRTL-flavored memory type -/
 | seqFirMemType (type : Seq.FirMemType)
+/-- CIRCT seq immutable type, fixed at initialization -/
+| seqImmutableType (type : Seq.ImmutableType)
 /-- SMT sort type (`!smt.bool` or `!smt.bv<width>`) -/
 | smtSortType (type : SMT.SortType)
 deriving Inhabited
@@ -880,11 +922,11 @@ end
 derive_mutual_repr for
   VectorType, TensorType, FunctionType, LLVMFunctionType, CirFuncType,
   ArrayAttr, DictionaryAttr, LLVM.ArrayType, LLVM.StructType, Match.OptionalType,
-  UnregisteredAttr, Attribute
+  Seq.ImmutableType, UnregisteredAttr, Attribute
 derive_mutual_hashable for
   VectorType, TensorType, FunctionType, LLVMFunctionType, CirFuncType,
   ArrayAttr, DictionaryAttr, LLVM.ArrayType, LLVM.StructType, Match.OptionalType,
-  UnregisteredAttr, Attribute
+  Seq.ImmutableType, UnregisteredAttr, Attribute
 
 instance : Inhabited VectorType where
   default := { shape := #[], elementType := .integerType (IntegerType.signless 0) }
@@ -906,6 +948,9 @@ instance : Inhabited LLVM.StructType where
 
 instance : Inhabited Match.OptionalType where
   default := { innerType := .pdlValueType .mk }
+
+instance : Inhabited Seq.ImmutableType where
+  default := { innerType := .integerType (IntegerType.signless 1) }
 
 def ArrayAttr.empty : ArrayAttr := { value := #[] }
 
@@ -961,6 +1006,10 @@ theorem LLVM.StructType.sizeOf_elems_body {t : StructType} (hx : x ∈ t.body) :
 theorem Match.OptionalType.sizeOf_innerType {t : Match.OptionalType} :
     sizeOf t.innerType < sizeOf t := by
   grind [cases Match.OptionalType]
+
+theorem Seq.ImmutableType.sizeOf_innerType {t : Seq.ImmutableType} :
+    sizeOf t.innerType < sizeOf t := by
+  grind [cases Seq.ImmutableType]
 
 theorem UnregisteredAttr.sizeOf_type {a : UnregisteredAttr} (h : a.type = some t) :
     sizeOf t < sizeOf a := by
@@ -1043,6 +1092,9 @@ instance : ToString TargetFeaturesAttr where
 instance : ToString DlSpecAttr where
   toString attr := s!"#dlti.dl_spec<{attr.value}>"
 
+instance : ToString VectorKindAttr where
+  toString attr := s!"#vector.kind<{attr.value}>"
+
 instance : ToString IntegerAttr where
   toString attr :=
     if attr.type = IntegerType.signless 1 then
@@ -1061,11 +1113,14 @@ instance : ToString FloatAttr where
 
 instance : ToString RegisterType where
   toString type :=
+    let name := match type.cls with
+      | .int => "riscv.reg"
+      | .stack => "riscv.stack"
     match type.index with
     -- unallocated
-    | none => s!"!riscv.reg"
+    | none => s!"!{name}"
     -- RV64 architectural (x<?>) or virtual register (j<?>)
-    | some i => if i >= 0 then s!"!riscv.reg<x{i}>" else s!"!riscv.reg<j{-(i + 1)}>"
+    | some i => if i >= 0 then s!"!{name}<x{i}>" else s!"!{name}<j{-(i + 1)}>"
 
 instance : ToString RegisterAttr where
   toString attr := s!"{attr.value} : !riscv.reg"
@@ -1200,9 +1255,15 @@ instance : ToString Seq.FirMemType where
       | none => ""
     s!"!seq.firmem<{type.depth} x {type.width}{mask}>"
 
-/-- Print a shaped type such as `vector<2x4xi32>` or `tensor<f32>`. -/
-def shapedTypeToString (keyword : String) (shape : Array Nat) (elementType : String) : String :=
-  let shape := String.intercalate "x" (shape.toList.map ToString.toString)
+/--
+  Print a shaped type such as `vector<2x4xi32>` or `tensor<f32>`. The dimensions
+  flagged in `scalableDims` are printed in brackets, as in `vector<[4]xi32>`.
+-/
+def shapedTypeToString (keyword : String) (shape : Array Nat) (elementType : String)
+    (scalableDims : Array Bool := #[]) : String :=
+  let dims := shape.toList.zipIdx.map fun (dim, i) =>
+    if scalableDims.getD i false then s!"[{dim}]" else ToString.toString dim
+  let shape := String.intercalate "x" dims
   let shape := if shape.isEmpty then "" else shape ++ "x"
   s!"{keyword}<{shape}{elementType}>"
 
@@ -1214,7 +1275,7 @@ instance : ToString SMT.SortType where
 mutual
 
 partial def VectorType.toString (type : VectorType) : String :=
-  shapedTypeToString "vector" type.shape (Attribute.toString type.elementType)
+  shapedTypeToString "vector" type.shape (Attribute.toString type.elementType) type.scalableDims
 
 partial def TensorType.toString (type : TensorType) : String :=
   shapedTypeToString "tensor" type.shape (Attribute.toString type.elementType)
@@ -1291,6 +1352,9 @@ partial def LLVM.StructType.toString (type : LLVM.StructType) : String :=
 partial def Match.OptionalType.toString (type : Match.OptionalType) : String :=
   s!"!match.optional<{Attribute.toString type.innerType}>"
 
+partial def Seq.ImmutableType.toString (type : Seq.ImmutableType) : String :=
+  s!"!seq.immutable<{Attribute.toString type.innerType}>"
+
 partial def UnregisteredAttr.toString (attr : UnregisteredAttr) : String :=
   match _h : attr.type with
   | none => attr.value
@@ -1320,6 +1384,7 @@ partial def Attribute.toString (attr : Attribute) : String :=
   | .loopAnnotationAttr attr => ToString.toString attr
   | .targetFeaturesAttr attr => ToString.toString attr
   | .dlSpecAttr attr => ToString.toString attr
+  | .vectorKindAttr attr => ToString.toString attr
   | .integerAttr attr => ToString.toString attr
   | .indexAttr attr => ToString.toString attr
   | .floatAttr attr => ToString.toString attr
@@ -1361,6 +1426,7 @@ partial def Attribute.toString (attr : Attribute) : String :=
   | .matchOptionalType type => type.toString
   | .seqClockType type => ToString.toString type
   | .seqFirMemType type => ToString.toString type
+  | .seqImmutableType type => type.toString
   | .smtSortType type => ToString.toString type
 
 end
@@ -1397,6 +1463,9 @@ instance : ToString LLVM.StructType where
 
 instance : ToString Match.OptionalType where
   toString := Match.OptionalType.toString
+
+instance : ToString Seq.ImmutableType where
+  toString := Seq.ImmutableType.toString
 
 instance : ToString UnregisteredAttr where
   toString := UnregisteredAttr.toString
@@ -1658,7 +1727,7 @@ private def IsAttr.decEqAgainst [IsAttr Attr]
 
 mutual
 def VectorType.decEq (type1 type2 : VectorType) : Decidable (type1 = type2) :=
-  if hshape : type1.shape = type2.shape then
+  if hshape : type1.shape = type2.shape ∧ type1.scalableDims = type2.scalableDims then
     match Attribute.decEq type1.elementType type2.elementType with
     | isTrue _ => isTrue (by grind [cases VectorType])
     | isFalse _ => isFalse (by grind)
@@ -1764,6 +1833,15 @@ decreasing_by
   have := @Match.OptionalType.sizeOf_innerType
   grind
 
+def Seq.ImmutableType.decEq (t1 t2 : Seq.ImmutableType) : Decidable (t1 = t2) :=
+  match Attribute.decEq t1.innerType t2.innerType with
+  | isTrue _ => isTrue (by grind [cases Seq.ImmutableType])
+  | isFalse _ => isFalse (by grind)
+termination_by sizeOf t1
+decreasing_by
+  have := @Seq.ImmutableType.sizeOf_innerType
+  grind
+
 def UnregisteredAttr.decEq (attr1 attr2 : UnregisteredAttr) : Decidable (attr1 = attr2) :=
   let type1 := attr1.type
   let type2 := attr2.type
@@ -1844,6 +1922,8 @@ def Attribute.decEq (attr1 attr2 : @& Attribute) : Decidable (attr1 = attr2) := 
     exact IsAttr.decEqAgainst x attr2 (decEq x)
   case dlSpecAttr x =>
     exact IsAttr.decEqAgainst x attr2 (decEq x)
+  case vectorKindAttr x =>
+    exact IsAttr.decEqAgainst x attr2 (decEq x)
   case registerType x =>
     exact IsAttr.decEqAgainst x attr2 (decEq x)
   case registerAttr x =>
@@ -1922,6 +2002,8 @@ def Attribute.decEq (attr1 attr2 : @& Attribute) : Decidable (attr1 = attr2) := 
     exact IsAttr.decEqAgainst x attr2 (decEq x)
   case seqFirMemType x =>
     exact IsAttr.decEqAgainst x attr2 (decEq x)
+  case seqImmutableType x =>
+    exact IsAttr.decEqAgainst x attr2 (Seq.ImmutableType.decEq x)
   case smtSortType x =>
     exact IsAttr.decEqAgainst x attr2 (decEq x)
 termination_by sizeOf attr1
@@ -1938,6 +2020,7 @@ instance : DecidableEq CirFuncType := CirFuncType.decEq
 instance : DecidableEq ArrayAttr := ArrayAttr.decEq
 instance : DecidableEq DictionaryAttr := DictionaryAttr.decEq
 instance : DecidableEq UnregisteredAttr := UnregisteredAttr.decEq
+instance : DecidableEq Seq.ImmutableType := Seq.ImmutableType.decEq
 
 /-!
   ## TypeAttr definition
@@ -1952,6 +2035,7 @@ namespace Attribute
   Determine if an attribute can be used as a type annotation for SSA
   values.
 -/
+@[single_eq]
 def isType (attr : Attribute) : Bool :=
   match attr with
   | .integerType _ => true
@@ -1973,6 +2057,7 @@ def isType (attr : Attribute) : Bool :=
   | .loopAnnotationAttr _ => false
   | .targetFeaturesAttr _ => false
   | .dlSpecAttr _ => false
+  | .vectorKindAttr _ => false
   | .integerAttr _ => false
   | .indexAttr _ => false
   | .floatAttr _ => false
@@ -2014,16 +2099,20 @@ def isType (attr : Attribute) : Bool :=
   | .matchOptionalType _ => true
   | .seqClockType _ => true
   | .seqFirMemType _ => true
+  | .seqImmutableType _ => true
   | .smtSortType _ => true
 
 /--
   Returns the size, in bits, that an LLVM type would use if stored to memory.
 -/
+@[single_eq]
 def bitwidthOfType (type : Attribute) : Option Nat :=
   match type with
   | .integerType { bitwidth, .. } | .byteType { bitwidth } => some bitwidth
   | .floatType type => some type.bitwidth
-  | .vectorType { shape, elementType } => do
+  | .vectorType { shape, elementType, scalableDims } => do
+      /- A scalable vector has no size known at compile time. -/
+      if scalableDims.any id then none
       let elementBitwidth ← bitwidthOfType elementType
       some (shape.foldl (· * ·) elementBitwidth)
   | .llvmPointerType _ => some 64
@@ -2065,6 +2154,8 @@ theorem isType_loopAnnotation attr : (Attribute.of LoopAnnotationAttr attr).isTy
 theorem isType_targetFeatures attr : (Attribute.of TargetFeaturesAttr attr).isType = false := by rfl
 @[simp, grind =]
 theorem isType_dlSpec attr : (Attribute.of DlSpecAttr attr).isType = false := by rfl
+@[simp, grind =]
+theorem isType_vectorKind attr : (Attribute.of VectorKindAttr attr).isType = false := by rfl
 @[simp, grind =]
 theorem isType_unregistered unregistered :
   (Attribute.of UnregisteredAttr unregistered).isType = unregistered.isType := by rfl
@@ -2119,6 +2210,9 @@ theorem isType_seqClockType type : (Attribute.of Seq.ClockType type).isType = tr
 @[simp, grind =]
 theorem isType_seqFirMemType type : (Attribute.of Seq.FirMemType type).isType = true := by rfl
 @[simp, grind =]
+theorem isType_seqImmutableType type :
+    (Attribute.of Seq.ImmutableType type).isType = true := by rfl
+@[simp, grind =]
 theorem isType_smtSortType type : (Attribute.of SMT.SortType type).isType = true := by rfl
 
 end Attribute
@@ -2126,6 +2220,14 @@ end Attribute
 /-- Whether `type` may be a vector element type. Unlike MLIR, only tensors are rejected. -/
 def VectorType.isValidElementType (type : Attribute) : Bool :=
   !(type matches .tensorType _)
+
+/-- Whether any dimension of the vector is scalable, as in `vector<[4]xi32>`. -/
+def VectorType.isScalable (type : VectorType) : Bool :=
+  type.scalableDims.any id
+
+/-- Whether dimension `i` of the vector is scalable. -/
+def VectorType.isScalableDim (type : VectorType) (i : Nat) : Bool :=
+  type.scalableDims.getD i false
 
 /-- Whether `type` may be a tensor element type. As in MLIR, tensors and functions are not. -/
 def TensorType.isValidElementType (type : Attribute) : Bool :=
@@ -2354,6 +2456,7 @@ type_attribute_instance Io.AddressType => Attribute.ioAddressType
 type_attribute_instance HW.ModuleType => Attribute.hwModuleType
 type_attribute_instance PDL.RangeType => Attribute.pdlRangeType
 type_attribute_instance Match.OptionalType => Attribute.matchOptionalType
+type_attribute_instance Seq.ImmutableType => Attribute.seqImmutableType
 type_attribute_instance PDL.AttributeType => Attribute.pdlAttributeType
 type_attribute_instance PDL.OperationType => Attribute.pdlOperationType
 type_attribute_instance PDL.ValueType => Attribute.pdlValueType
@@ -2362,8 +2465,8 @@ type_attribute_instance Seq.ClockType => Attribute.seqClockType
 type_attribute_instance Seq.FirMemType => Attribute.seqFirMemType
 type_attribute_instance SMT.SortType => Attribute.smtSortType
 
-instance : CoeDep (Option Int → RegisterType) RegisterType.mk TypeAttr where
-  coe := TypeAttr.of RegisterType (.mk none)
+instance : CoeDep (RegisterClass → Option Int → RegisterType) RegisterType.mk TypeAttr where
+  coe := TypeAttr.of RegisterType {}
 
 instance : IsTypeAttr TypeAttr where
   name := "TypeAttr"

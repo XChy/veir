@@ -141,7 +141,8 @@ theorem RuntimeValue.isRefinedBy_trans {v₁ v₂ v₃ : RuntimeValue}
     (h12 : v₁ ⊒ v₂) (h23 : v₂ ⊒ v₃) : v₁ ⊒ v₃ := by
   cases v₁ <;>
     grind [RuntimeValue.isRefinedBy, LLVM.Int.isRefinedBy_trans,
-      cases RuntimeValue, LLVM.Byte.isRefinedBy_trans, byte_eq_allPoison_of_refines]
+      cases RuntimeValue, LLVM.Byte.isRefinedBy_trans, LLVM.Float.isRefinedBy_trans,
+      byte_eq_allPoison_of_refines]
 
 theorem MemoryByte.isRefinedBy_trans {b1 b2 b3 : MemoryByte}
     (h12 : b1 ⊒ b2) (h23 : b2 ⊒ b3) : b1 ⊒ b3 := by
@@ -244,11 +245,14 @@ theorem RuntimeValue.byte_of_isRefinedBy {bw : Nat} {v : Data.LLVM.Byte bw} {tv 
       (tags = other ∨ v = LLVM.Byte.allPoison ∧ tags = #[]) := by
   cases tv <;> grind [RuntimeValue.isRefinedBy]
 
-/-- A runtime value `tv` that refines a float runtime value `v` is equal to it. -/
-theorem RuntimeValue.float_of_isRefinedBy {ty : FloatType} {v : Data.Float.FloatValue ty.format}
+/--
+A runtime value `tv` that refines a float runtime value `v` is itself a float of the same type,
+and the underlying float value refines `v`.
+-/
+theorem RuntimeValue.float_of_isRefinedBy {ty : FloatType} {v : Data.LLVM.Float ty.format}
     {tv : RuntimeValue}
     (h : RuntimeValue.float ty v ⊒ tv) :
-    tv = RuntimeValue.float ty v := by
+    ∃ t : Data.LLVM.Float ty.format, tv = RuntimeValue.float ty t ∧ v ⊒ t := by
   cases tv <;> grind [RuntimeValue.isRefinedBy]
 
 /--
@@ -295,6 +299,12 @@ theorem RuntimeValue.Conforms.of_isRefinedBy {source target : RuntimeValue}
   cases source <;> cases target <;> simp only [RuntimeValue.isRefinedBy] at hRefined <;>
     cases attr <;>
     simp_all only [RuntimeValue.Conforms, Ptr.isRefinedBy, dite_false_right, true_and] <;> grind
+
+/-- A runtime value `tv` that refines an I/O address runtime value `v` is equal to it. -/
+theorem RuntimeValue.ioAddr_of_isRefinedBy {v : Nat} {tv : RuntimeValue}
+    (h : RuntimeValue.ioAddr v ⊒ tv) :
+    tv = RuntimeValue.ioAddr v := by
+  cases tv <;> grind [RuntimeValue.isRefinedBy]
 
 /-! ## Interp refinements -/
 
@@ -372,6 +382,8 @@ open Veir.Data.LLVM
       else none
     else none
   | .addr p, .addr q => (p.glb? q).map .addr
+  | .float ty x, .float ty' y =>
+    if h : ty = ty' then ((h ▸ x : Data.LLVM.Float ty'.format).glb? y).map (.float ty') else none
   | c, d => if c = d then some c else none
 
 /-- `RuntimeValue.glb?` is a lower bound: what it returns refines both values. -/
@@ -403,6 +415,13 @@ theorem RuntimeValue.glb?_isRefinedBy {c d m : RuntimeValue} (h : c.glb? d = som
   case addr.addr p q =>
     obtain ⟨m, hm, rfl⟩ := Option.map_eq_some_iff.mp h
     exact LLVM.Ptr.glb?_isRefinedBy hm
+  case float.float ty x ty' y =>
+    split at h
+    · next hty =>
+      subst hty
+      obtain ⟨m, hm, rfl⟩ := Option.map_eq_some_iff.mp h
+      simpa [RuntimeValue.isRefinedBy] using LLVM.Float.glb?_isRefinedBy hm
+    · cases h
   all_goals
     split at h
     · next he =>
@@ -446,13 +465,17 @@ theorem RuntimeValue.glb?_greatest {c d e : RuntimeValue} (hc : c ⊒ e) (hd : d
     exact ⟨.addr m, by simp [RuntimeValue.glb?, hm], hme⟩
   case reg.reg.reg =>
     subst hc; subst hd; exact ⟨_, by simp [RuntimeValue.glb?], RuntimeValue.isRefinedBy_refl _⟩
+  case ioAddr.ioAddr.ioAddr =>
+    subst hc; subst hd; exact ⟨_, by simp [RuntimeValue.glb?], RuntimeValue.isRefinedBy_refl _⟩
   case felt.felt.felt =>
     obtain ⟨rfl, rfl⟩ := hc; obtain ⟨rfl, rfl⟩ := hd
     exact ⟨_, by simp [RuntimeValue.glb?], RuntimeValue.isRefinedBy_refl _⟩
   case float.float.float =>
     split at hc <;> split at hd <;> (try exact hc.elim) <;> (try exact hd.elim)
     subst_vars
-    exact ⟨_, by simp [RuntimeValue.glb?], RuntimeValue.isRefinedBy_refl _⟩
+    obtain ⟨m, hm, hme⟩ := LLVM.Float.glb?_greatest hc hd
+    exact ⟨.float _ m, by simp [RuntimeValue.glb?, hm],
+      by simpa [RuntimeValue.isRefinedBy] using hme⟩
 
 /-- Two runtime values that refine each other are equal. -/
 theorem RuntimeValue.isRefinedBy_antisymm {c d : RuntimeValue} (h₁ : c ⊒ d) (h₂ : d ⊒ c) :
@@ -470,9 +493,12 @@ theorem RuntimeValue.isRefinedBy_antisymm {c d : RuntimeValue} (h₁ : c ⊒ d) 
     grind
   case addr.addr p q => rw [Data.LLVM.Ptr.isRefinedBy_antisymm h₁ h₂]
   case reg.reg => rw [h₁]
+  case ioAddr.ioAddr => rw [h₁]
   case felt.felt => obtain ⟨rfl, rfl⟩ := h₁; rfl
   case float.float =>
     split at h₁ <;> (try exact h₁.elim)
-    subst_vars; rfl
+    subst_vars
+    simp only [dite_true] at h₂
+    rw [LLVM.Float.isRefinedBy_antisymm h₁ h₂]
 
 end GreatestLowerBound

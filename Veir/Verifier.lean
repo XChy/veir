@@ -11,8 +11,10 @@ public import Veir.IR.Dominance
 public import Veir.Dominance.Basic
 
 import all Veir.Verifier.Basic
+import all Veir.Dialects.Arith.OpInfo
 import all Veir.Dialects.LLVM.OpInfo
 import all Veir.Dialects.ModArith.OpInfo
+import all Veir.Dialects.RISCV.OpInfo
 
 namespace Veir
 
@@ -208,6 +210,7 @@ private def WfIRContext.verifyLLVMAliasInitializers (ctx : WfIRContext OpCode) :
     | none => pure ()
 
 /-- The decoded bytes of a symbol reference, with nested references joined by `::`. -/
+@[single_eq]
 private def symbolRefAttrBytes : Attribute → Option ByteArray
   | .flatSymbolRefAttr f => symbolRefBytes f.value
   | .symbolRefAttr s => do
@@ -305,11 +308,26 @@ private def WfIRContext.verifyDominance
         let opName := String.fromUTF8! (op.getOpType ctx.raw opIn).name
         throw s!"{opName}: operand #{index} does not dominate this use"
 
+/--
+Check that all operands of an operation are inside the given regions.
+The regions are typically the regions existing in a module, so that this check ensures that no
+operand crosses the boundary of the module.
+-/
+private def OperationPtr.verifyModuleOperands (op : OperationPtr) (ctx : WfIRContext OpCode)
+    (moduleRegions : Option (Std.HashSet RegionPtr)) : Except String Unit := do
+  let some regions := moduleRegions | return
+  let useInside := (op.getParentRegion! ctx.raw).any regions.contains
+  unless (op.getOperands! ctx.raw).all (fun value =>
+      (value.getParentRegion! ctx.raw).any regions.contains = useInside
+    ) do
+    throw "operand crosses the boundary of the verified module"
+
 public section
 
 /--
 Verify the structural invariants of the IR context, the local invariants of all
-its operations, and SSA dominance in the operation tree rooted at `root`.
+its operations, and SSA dominance in the operation tree rooted at `root`. When
+the root is a builtin module, check that SSA edges stay on one side of its boundary.
 -/
 def WfIRContext.verify
     (ctx : WfIRContext OpCode) (root : OperationPtr) : Except String Unit := do
@@ -317,6 +335,12 @@ def WfIRContext.verify
     throw "Block successors must belong to the same region as their predecessor"
   if !ctx.graphRegionsHaveAtMostOneBlock then
     throw "Graph regions may contain at most one block"
+  /- Collect all regions in the module. -/
+  let moduleRegions := if root.getOpType! ctx.raw = .builtin .module then
+      some (Std.HashSet.ofList (ctx.raw.regions.keys.filter fun region =>
+        (IRNode.operation root).isAncestorOf (.region region) ctx))
+    else
+      none
   ctx.raw.forOpsDepM (fun op opIn => do
     let opType := op.getOpType ctx.raw opIn
     let opName := String.fromUTF8! opType.name
@@ -329,7 +353,10 @@ def WfIRContext.verify
         | none => pure ()
         op.verifyOperandIsolation ctx opIn
         if let some funcOp := FunctionOp.of? op ctx.raw then
-          funcOp.verifyTrait))
+          funcOp.verifyTrait
+        /- TODO: check that the operands do not cross IsolatedFromAbove boundaries in addition to
+        module boundaries. -/
+        op.verifyModuleOperands ctx moduleRegions))
   ctx.raw.forBlocksDepM (fun block blockIn => block.verifyBlock ctx blockIn)
   ctx.verifyLLVMGlobalSymbols
   ctx.verifyLLVMComdats
@@ -679,6 +706,28 @@ theorem OperationPtr.Verified.arith_addi {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .arith .addi) :
     op.IsVerifiedIntegerBinop ctx := OperationPtr.Verified.integerBinop opVerify <| by
   simp [← getOpType!_eq_getOpType, opType]
+
+/-- The operand and result types of a verified `arith.addui_extended`: both operands and the sum
+share one integer type, and the carry is `i1`. -/
+theorem OperationPtr.Verified.arith_addui_extended {ctx : WfIRContext OpCode} {op : OperationPtr}
+    {opInBounds} (opVerify : op.Verified ctx opInBounds)
+    (opType : op.getOpType! ctx.raw = .arith .addui_extended) :
+    ∃ type carry : IntegerType, carry.bitwidth = 1 ∧
+      op.getOperandTypes! ctx.raw = #[(type : TypeAttr), (type : TypeAttr)] ∧
+      op.getResultTypes! ctx.raw = #[(type : TypeAttr), (carry : TypeAttr)] := by
+  simp only [OperationPtr.Verified, OperationPtr.verifyLocalInvariants,
+    HasOpInfo.verifyLocalInvariants, OpCode.verifyLocalInvariants,
+    ← OperationPtr.getOpType!_eq_getOpType, opType, Arith.verifyLocalInvariants,
+    OperationPtr.verifyArithExtendedOp, OperationPtr.verifyPlainOpCounts,
+    OperationPtr.verifyOpCounts, OperationPtr.verifyNonOperandCounts,
+    OperationPtr.verifyOperandTypesMatch, OperationPtr.verifyResultTypeMatches,
+    TypeAttr.verifyIntegerType, TypeAttr.verifyI1, ne_eq, bind, Except.bind, throw,
+    throwThe, MonadExceptOf.throw, pure, Except.pure, ite_true] at opVerify
+  have hCounts : op.getNumOperands! ctx.raw = 2 ∧ op.getNumResults! ctx.raw = 2 := by grind
+  simp [Array.ext_iff, TypeAttr.inj, ← Attribute.integerType_eq_of,
+    OperationPtr.getOperandTypes!.size_eq_getNumOperands!,
+    OperationPtr.getResultTypes!.size_eq_getNumResults!, hCounts, Nat.forall_lt_succ_left']
+  grind
 
 theorem OperationPtr.Verified.arith_andi {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .arith .andi) :
@@ -1102,7 +1151,7 @@ private theorem OperationPtr.verifyModArithBinOp_eq_ok {ctx : WfIRContext OpCode
   simp only [IsVerifiedModArithBinop, TypeAttr.inj]
   simp only [verifyModArithBinOp, verifyPlainOpCounts, verifyOpCounts, verifyNonOperandCounts,
              verifyOperandTypesMatch, verifyResultTypeMatches, TypeAttr.verifyModArithType,
-             Except_bind_ok_iff, exists_punit] at h
+             Except.bind_eq_ok, exists_punit] at h
   obtain ⟨hPlainOpCounts, operandType, hOperandTypesMatch,
           hResultTypeMatches, modArithType, hModArithType, _⟩ := h
   simp only [bind, Except.bind, throw, throwThe, MonadExceptOf.throw, pure, Except.pure]
@@ -1164,10 +1213,34 @@ theorem OperationPtr.Verified.mod_arith_constant {op : OperationPtr} {opInBounds
   simp only [IsVerifiedModArithConstant, TypeAttr.inj]
   simp only [verifyModArithConstantOp, verifyPlainOpCounts, verifyOpCounts, verifyNonOperandCounts,
             TypeAttr.verifyModArithType,
-            Except_bind_ok_iff, exists_punit] at h
+            Except.bind_eq_ok, exists_punit] at h
   obtain ⟨hPlainOpCounts, modArithType, hModArithType, hAttr⟩ := h
   simp only [bind, Except.bind, throw, throwThe, MonadExceptOf.throw, pure, Except.pure]
     at hPlainOpCounts hModArithType hAttr
+  grind
+
+/-- The operand and result types of a verified `riscv.andi`: one register each, possibly with
+different allocations. -/
+theorem OperationPtr.Verified.riscv_andi {ctx : WfIRContext OpCode} {op : OperationPtr}
+    {opInBounds} (opVerify : op.Verified ctx opInBounds)
+    (opType : op.getOpType! ctx.raw = .riscv .andi) :
+    ∃ operandType resultType : RegisterType,
+      op.getOperandTypes! ctx.raw = #[(operandType : TypeAttr)] ∧
+      op.getResultTypes! ctx.raw = #[(resultType : TypeAttr)] := by
+  simp only [OperationPtr.Verified, OperationPtr.verifyLocalInvariants,
+    HasOpInfo.verifyLocalInvariants, OpCode.verifyLocalInvariants,
+    ← OperationPtr.getOpType!_eq_getOpType, opType, Riscv.verifyLocalInvariants] at opVerify
+  obtain ⟨_, hTypes, hCounts⟩ := Except.bind_eq_ok.mp opVerify
+  simp only [OperationPtr.verifyRISCVimm12, OperationPtr.verifyPlainOpCounts,
+    OperationPtr.verifyOpCounts, OperationPtr.verifyNonOperandCounts, ne_eq, bind,
+    Except.bind, throw, throwThe, MonadExceptOf.throw, pure, Except.pure] at hCounts
+  have hCounts : (op.getOperandTypes! ctx.raw).size = 1 ∧
+      op.getNumResults ctx.raw opInBounds = 1 := by grind
+  simp [OperationPtr.verifyRISCVRegisterTypes, hCounts, bind, Except.bind, throw,
+    throwThe, MonadExceptOf.throw, pure, Except.pure] at hTypes
+  simp [Array.ext_iff, TypeAttr.inj, ← Attribute.registerType_eq_of, hCounts,
+    OperationPtr.getResultTypes!.size_eq_getNumResults!,
+    OperationPtr.getNumResults!_eq_getNumResults opInBounds]
   grind
 
 /-- Structural facts guaranteed for a verified `func.func`: it has no operands, results, or

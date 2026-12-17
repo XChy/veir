@@ -311,11 +311,12 @@ theorem Except.ok_of_bind_ok {ε α : Type} {x : Except ε PUnit}
   | ok u => cases u; simpa [bind, Except.bind] using h
   | error e => simp [bind, Except.bind] at h
 
-/-- Unpack a successful `Except` bind into the success of both steps. -/
-theorem Except_bind_ok_iff {ε α β} {x : Except ε α} {f : α → Except ε β}
-    {b : β} :
-    (x >>= f) = Except.ok b ↔ ∃ a, x = Except.ok a ∧ f a = Except.ok b := by
-  cases x <;> simp [bind, Except.bind]
+/-- Peel the leading `PUnit` statement off a `do` block: it succeeded. -/
+theorem Except.ok_left_of_bind_ok {ε α : Type} {x : Except ε PUnit}
+    {f : PUnit → Except ε α} {a : α} (h : (x >>= f) = .ok a) : x = .ok () := by
+  cases x with
+  | ok u => rfl
+  | error e => simp [bind, Except.bind] at h
 
 /-- Remove an existential binder over `PUnit`. -/
 theorem exists_punit {p : PUnit → Prop} :
@@ -367,6 +368,7 @@ def Std.HashMap.forKeysDepM [BEq α] [Hashable α] {m : Type w → Type w'} [Mon
     (b : Std.HashMap α β) (f : ∀ (a : α), a ∈ b → m PUnit) : m PUnit :=
   b.forM (fun k v => do if h : k ∈ b then f k (by grind))
 
+/-- Unpack a successful `Except` bind into the success of both steps. -/
 theorem Except.bind_eq_ok {ε : Type u} {α β : Type v} {x : Except ε α} {f : α → Except ε β}
     {b : β} : x >>= f = .ok b ↔ ∃ a, x = .ok a ∧ f a = .ok b := by
   cases x <;> simp [bind, Except.bind]
@@ -497,6 +499,103 @@ theorem smulOverflow_comm {w : Nat} (x y : BitVec w) :
 theorem umulOverflow_comm {w : Nat} (x y : BitVec w) :
     x.umulOverflow y = y.umulOverflow x := by
   grind [BitVec.umulOverflow]
+
+/-- The unsigned product overflows exactly when the high half of the full product is not zero, as
+LLVM's lowering of `G_UMULO` checks it. -/
+theorem umulOverflow_iff_not_extractLsb' {w : Nat} (x y : BitVec w) :
+    x.umulOverflow y =
+      (extractLsb' w w (setWidth (w + w) x * setWidth (w + w) y) != 0#w) := by
+  have hx := x.isLt
+  have hy := y.isLt
+  have hp : x.toNat * y.toNat < 2 ^ w * 2 ^ w := Nat.mul_lt_mul'' hx hy
+  have hpos : 0 < 2 ^ w := Nat.two_pow_pos w
+  have hdiv : x.toNat * y.toNat / 2 ^ w < 2 ^ w := Nat.div_lt_of_lt_mul hp
+  simp [umulOverflow, ge_iff_le, Lean.Grind.bne_eq_decide_not_eq,
+    ← toNat_inj, extractLsb'_toNat, toNat_mul, toNat_setWidth, Nat.mul_mod_mod,
+    Nat.mod_mul_mod,
+    Nat.mod_eq_of_lt (show x.toNat * y.toNat < 2 ^ (w + w) by rw [Nat.pow_add]; exact hp),
+    Nat.shiftRight_eq_div_pow, Nat.mod_eq_of_lt hdiv, toNat_ofNat, Nat.zero_mod,
+    Nat.div_eq_zero_iff_lt hpos, Nat.not_lt]
+
+
+/-- A value of `w + w` bits is the sign extension of its low half exactly when its high half is
+the low half shifted down arithmetically by `w - 1`, which is `w` copies of its sign bit. -/
+theorem extractLsb'_eq_sshiftRight_setWidth_iff {w : Nat} (hw : 0 < w) (x : BitVec (w + w)) :
+    x.extractLsb' w w = (x.setWidth w).sshiftRight (w - 1) ↔
+      x = (x.setWidth w).signExtend (w + w) := by
+  constructor
+  · intro h
+    ext i hi
+    rw [getElem_signExtend]
+    by_cases hlt : i < w
+    · simp [hlt, getLsbD_eq_getElem hi]
+    · have hbit := congrArg (fun v : BitVec w => v.getLsbD (i - w)) h
+      simp [show i - w < w by omega, show w + (i - w) = i by omega] at hbit
+      simp only [← getLsbD_eq_getElem, hbit, getLsbD_sshiftRight, show ¬w ≤ i - w by omega,
+        decide_false, Bool.not_false, show w - 1 + (i - w) = i - 1 by omega, getLsbD_setWidth,
+        msb_setWidth, hw, decide_true, Bool.true_and, show ¬i < w by omega, ↓reduceDIte,
+        ite_eq_right_iff]
+      by_cases hiw : i = w
+      · simp [hiw, show w - 1 < w by omega]
+      · simp [show ¬ i - 1 < w by omega]
+  · intro h
+    ext i hi
+    have hbit := congrArg (fun v : BitVec (w + w) => v.getLsbD (w + i)) h
+    simp only [getLsbD_signExtend, msb_setWidth, getLsbD_setWidth] at hbit
+    simp only [← getLsbD_eq_getElem, getLsbD_extractLsb', hi, decide_true, Bool.true_and,
+      getLsbD_sshiftRight, show ¬w ≤ i by omega, decide_false, Bool.not_false, getLsbD_setWidth,
+      msb_setWidth, hw]
+    by_cases hi0 : i = 0
+    · subst hi0
+      simpa [hw, show w - 1 < w by omega] using hbit
+    · simpa [show  ¬ (w + i < w) by omega, show ¬ (w - 1 + i < w) by omega,
+        hw, show w + i < w + w by omega] using hbit
+
+theorem eq_signExtend_setWidth_iff {w : Nat} (hw : 0 < w) (p : BitVec (w + w)) :
+    p = (p.setWidth w).signExtend (w + w) ↔
+      -2 ^ (w - 1) ≤ p.toInt ∧ p.toInt < 2 ^ (w - 1) := by
+  constructor
+  · intro h
+    rw [h, toInt_signExtend_of_le (by omega)]
+    exact ⟨le_toInt _, toInt_lt⟩
+  · intro ⟨hlo, hhi⟩
+    simp only [← toInt_inj]
+    rw [toInt_signExtend_of_le (by omega), toInt_setWidth, eq_comm,
+      Int.bmod_eq_iff (Nat.two_pow_pos w)]
+    have hpow : (2 : Nat) ^ w = 2 * 2 ^ (w - 1) := by
+      rw [← Nat.pow_succ']; congr 1; omega
+    and_intros
+    · simp_all
+    · simp_all
+      omega
+    · rw [toInt_eq_toNat_cond]
+      split
+      · simp
+      · have hsub : (p.toNat : Int) - ↑((2 : Nat) ^ (w + w)) - ↑p.toNat = -↑((2 : Nat) ^ (w + w)) := by omega
+        rw [hsub, Int.dvd_neg]
+        exact Int.natCast_dvd_natCast.mpr ⟨2 ^ w, by rw [Nat.pow_add]⟩
+
+/-- The signed product overflows exactly when the high half of the full product is not the sign
+extension of its low half, as LLVM's lowering of `G_SMULO` checks it. -/
+theorem smulOverflow_iff_not_extractLsb' {w : Nat} (hw : 0 < w) (x y : BitVec w) :
+    x.smulOverflow y =
+      (extractLsb' w w (signExtend (w + w) x * signExtend (w + w) y) !=
+        (x * y).sshiftRight (w - 1)) := by
+  have hint : (signExtend (w + w) x * signExtend (w + w) y).toInt = x.toInt * y.toInt := by
+    have h1 := @toInt_mul_toInt_le w x y
+    have h2 := @le_toInt_mul_toInt w x y
+    have hpow : ((2 ^ (w + w) : Nat) : Int) = 4 * 2 ^ (w * 2 - 2) := by
+      rw [show w + w = (w * 2 - 2) + 2 by omega]; simp [Int.pow_succ]; omega
+    have hpos : (0 : Int) < 2 ^ (w * 2 - 2) := Int.pow_pos (by decide)
+    rw [toInt_mul, toInt_signExtend_of_le (by omega), toInt_signExtend_of_le (by omega)]
+    apply Int.bmod_eq_of_le <;> omega
+  have hmul : x * y = setWidth w (signExtend (w + w) x * signExtend (w + w) y) := by
+    rw [← toInt_inj, ← signExtend_eq_setWidth_of_le _ (by omega),
+      toInt_signExtend_eq_toInt_bmod_of_le _ (by omega), hint, toInt_mul]
+  simp only [smulOverflow, hmul, Lean.Grind.bne_eq_decide_not_eq, ← Bool.decide_or,
+    extractLsb'_eq_sshiftRight_setWidth_iff hw, eq_signExtend_setWidth_iff hw, hint,
+    decide_eq_decide]
+  omega
 
 /-- An unsigned add overflows exactly when its sum is less than the right operand. -/
 theorem uaddOverflow_eq_ult {w : Nat} (x y : BitVec w) :
@@ -698,6 +797,49 @@ theorem sdiv_neg_one_shl_of_smod_eq_zero {w₁ w₂ : Nat} (x : BitVec w₁) (k 
   rw [BitVec.toInt_sdiv, toInt_neg_one_shl k hk, Int.tdiv_neg,
     Int.tdiv_eq_ediv_of_dvd hdvd, ← Int.shiftRight_eq_div_pow,
     BitVec.toInt_neg, toInt_sshiftRight'']
+
+/-! ### Comparisons of `toInt` with integer constants
+
+`bv_decide` does not see `Int` facts such as `-2048 ≤ x.toInt`. When the constant `c` is
+representable in `w` bits (the side conditions, which `veir_bv_normalize` discharges for literals), such a
+comparison is a signed bit-vector comparison with `BitVec.ofInt w c`. -/
+
+section toInt
+
+variable {w : Nat} {x : BitVec w} {c : Int}
+
+/-- `toInt_ofInt_eq_self` with the width condition as an instance, which `simp` synthesizes for a
+literal width. -/
+theorem toInt_ofInt_eq_self' [NeZero w] (h₁ : -2 ^ (w - 1) ≤ c) (h₂ : c < 2 ^ (w - 1)) :
+    (BitVec.ofInt w c).toInt = c :=
+  BitVec.toInt_ofInt_eq_self (Nat.pos_of_neZero w) h₁ h₂
+
+@[veir_bv_normalize]
+theorem le_toInt_iff_sle [NeZero w] (h₁ : -2 ^ (w - 1) ≤ c) (h₂ : c < 2 ^ (w - 1)) :
+    c ≤ x.toInt ↔ (BitVec.ofInt w c).sle x := by
+  rw [BitVec.sle_iff_toInt_le, toInt_ofInt_eq_self' h₁ h₂]
+
+@[veir_bv_normalize]
+theorem lt_toInt_iff_slt [NeZero w] (h₁ : -2 ^ (w - 1) ≤ c) (h₂ : c < 2 ^ (w - 1)) :
+    c < x.toInt ↔ (BitVec.ofInt w c).slt x := by
+  rw [BitVec.slt_iff_toInt_lt, toInt_ofInt_eq_self' h₁ h₂]
+
+@[veir_bv_normalize]
+theorem toInt_le_iff_sle [NeZero w] (h₁ : -2 ^ (w - 1) ≤ c) (h₂ : c < 2 ^ (w - 1)) :
+    x.toInt ≤ c ↔ x.sle (BitVec.ofInt w c) := by
+  rw [BitVec.sle_iff_toInt_le, toInt_ofInt_eq_self' h₁ h₂]
+
+@[veir_bv_normalize]
+theorem toInt_lt_iff_slt [NeZero w] (h₁ : -2 ^ (w - 1) ≤ c) (h₂ : c < 2 ^ (w - 1)) :
+    x.toInt < c ↔ x.slt (BitVec.ofInt w c) := by
+  rw [BitVec.slt_iff_toInt_lt, toInt_ofInt_eq_self' h₁ h₂]
+
+@[veir_bv_normalize]
+theorem toInt_eq_iff_eq_ofInt [NeZero w] (h₁ : -2 ^ (w - 1) ≤ c) (h₂ : c < 2 ^ (w - 1)) :
+    x.toInt = c ↔ x = BitVec.ofInt w c := by
+  rw [← BitVec.toInt_inj, toInt_ofInt_eq_self' h₁ h₂]
+
+end toInt
 
 end BitVec
 
@@ -1157,12 +1299,25 @@ theorem twoPow_eq_shiftLeft_one_ofInt_natCast {w k : Nat} (hk : k < w) :
     BitVec.twoPow w k = 1#w <<< BitVec.ofInt w k := by
   rw [BitVec.shiftLeft_eq', toNat_ofInt_natCast_of_lt hk, BitVec.twoPow_eq]
 
-
+/-- `2 ^ w - 1` written as an `Int` constant is a zero-extended `allOnes`. -/
 @[veir_bv_normalize]
 theorem ofInt_two_pow_eq_setWidth_allones {v w : Nat} :
     BitVec.ofInt v (2^w - 1) = (BitVec.allOnes w).setWidth v := by
   apply BitVec.eq_of_toInt_eq
   simp [Int.ofNat_sub (by exact Nat.one_le_two_pow (n := w))]
+
+/-- Powers of two written as `Int` constants are `twoPow`s, which `pbv_decide` can push. -/
+@[veir_bv_normalize]
+theorem ofInt_two_pow (n k : Nat) : BitVec.ofInt n ((2 : Int) ^ k) = BitVec.twoPow n k := by
+  rw [show (2 : Int) ^ k = ((2 ^ k : Nat) : Int) by simp, BitVec.ofInt_natCast]
+  apply BitVec.eq_of_toNat_eq
+  simp [BitVec.toNat_twoPow]
+
+/-- Negated powers of two written as `Int` constants are negated `twoPow`s. -/
+@[veir_bv_normalize]
+theorem ofInt_neg_two_pow (n k : Nat) :
+    BitVec.ofInt n (-(2 : Int) ^ k) = -BitVec.twoPow n k := by
+  rw [BitVec.ofInt_neg, ofInt_two_pow]
 
 /-- Shifting left and back right keeps `a` iff its top `s` bits are zero. -/
 theorem shiftLeft_ushiftRight_eq_iff {w : Nat} (a : BitVec w) (s : Nat) :
@@ -1197,6 +1352,29 @@ theorem ushiftRight_shiftLeft_eq_iff {w : Nat} (a : BitVec w) (s : Nat) :
     by_cases hs : i < s
     · simp [hs, h i hi hs]
     · simp [hs, hi, Nat.add_sub_cancel' (Nat.not_lt.mp hs)]
+
+@[veir_bv_normalize]
+theorem toByteArrayLE_extract_eq_iff {a b : BitVec 64} :
+    (UInt64.ofBitVec a).toByteArrayLE.extract 0 i = (UInt64.ofBitVec b).toByteArrayLE.extract 0 i ↔
+      a.setWidth (8 * i) = b.setWidth (8 * i) := by
+  rw [show ∀ x y : ByteArray, x = y ↔ x.data = y.data from fun _ _ => ⟨congrArg _, ByteArray.ext⟩]
+  simp only [ByteArray.data_extract, UInt64.toByteArrayLE]
+  by_cases hi : 8 ≤ i
+  · have hw : 2 ^ 64 ≤ 2 ^ (8 * i) := Nat.pow_le_pow_right (by omega) (by omega)
+    have hset : a.setWidth (8 * i) = b.setWidth (8 * i) ↔ a = b := by
+      rw [← BitVec.toNat_inj, BitVec.toNat_setWidth, BitVec.toNat_setWidth,
+        Nat.mod_eq_of_lt (by have := a.isLt; omega), Nat.mod_eq_of_lt (by have := b.isLt; omega),
+        BitVec.toNat_inj]
+    rw [Array.extract_eq_self_of_le (by simpa using hi),
+      Array.extract_eq_self_of_le (by simpa using hi),
+      hset]
+    have := a.isLt
+    have := b.isLt
+    simp [← UInt8.toBitVec_inj, ← BitVec.toNat_inj, Nat.shiftRight_eq_div_pow]
+    omega
+  · obtain rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl :
+        i = 0 ∨ i = 1 ∨ i = 2 ∨ i = 3 ∨ i = 4 ∨ i = 5 ∨ i = 6 ∨ i = 7 := by omega
+    all_goals simp [← UInt8.toBitVec_inj, ← BitVec.toNat_inj, Nat.shiftRight_eq_div_pow] <;> omega
 
 end BitVec
 

@@ -39,7 +39,7 @@ variable {ctx : WfIRContext OpInfo}
   If any error occurs during interpretation (e.g., unknown operation, missing variable),
   returns `none`.
 -/
-@[expose]
+@[expose, single_eq]
 def interpretOp' (opType : OpCode) (properties : propertiesOf opType)
     (resultTypes : Array TypeAttr) (operands : Array RuntimeValue) (blockOperands : Array BlockPtr)
     (mem : MemoryState) (layout : DataLayout := .riscv64)
@@ -65,6 +65,10 @@ def interpretOp' (opType : OpCode) (properties : propertiesOf opType)
     Riscv_Stack.interpretOp' riscvStackOp properties resultTypes operands blockOperands mem
   | .rv64 rv64Op => do
     let (vals, act) ← Rv64.interpretOp' rv64Op properties resultTypes operands blockOperands
+    return (vals, mem, act)
+  | .riscv_regalloc regAllocOp => do
+    let (vals, act) ←
+      Riscv_RegAlloc.interpretOp' regAllocOp properties resultTypes operands blockOperands
     return (vals, mem, act)
   | .cf cfOp => do
     let (vals, act) ← Cf.interpretOp' cfOp properties resultTypes operands blockOperands
