@@ -86,18 +86,6 @@ def MemoryState.objectAlignment : UInt64 := 16
 -/
 def MemoryState.arenaSize : UInt64 := 0x10000
 
-/--
-  The lowest address past every object, with a guard byte, and past the arena, rounded up
-  to `objectAlignment`. Everything from here up is free.
-
-  The bump allocator (`bumpBase?`) always places the next object here, and the memory
-  model uses it to say when an allocation may run out of memory (`MayRunOut`).
--/
-def MemoryState.nextBase (mem : MemoryState) : Nat :=
-  let past := mem.objects.foldl (init := arenaSize.toNat) fun past obj =>
-    max past (obj.base.toNat + obj.size + 1)
-  (past + objectAlignment.toNat - 1) / objectAlignment.toNat * objectAlignment.toNat
-
 /-- Look up the allocation named by a pointer, independently of its current address. -/
 def MemoryState.getObject? (mem : MemoryState) (p : Pointer) : Option MemoryObject :=
   p.object.bind (mem.objects[·]?)
@@ -130,17 +118,17 @@ def memorySize (n : Nat) : Interp UInt64 :=
   and an allocator, which picks one of those places.
 
   The memory model (this section) says which placements are legal (`CanPlace`), when an
-  allocation may fail (`MayRunOut`), and how a chosen placement is recorded (`place`).
+  allocation is impossible (`OutOfMemory`), and how a chosen placement is recorded (`place`).
 
   The CTree semantics leaves the pick to a nondeterministic choice (`AllocC`),
-  so a proof must hold for every legal placement. The `Interp` interpreter and the CTree
-  runner use the bump allocator in the next section.
+  while the deterministic LLVM interpreter and the default runner share a complete search.
 -/
 
 /--
   The `size` bytes at `base` and the object `obj` share no byte, with at least one
   unused byte between them.
 -/
+@[expose]
 def MemoryObject.Apart (obj : MemoryObject) (base : UInt64) (size : Nat) : Prop :=
   obj.base.toNat + obj.size < base.toNat ∨ base.toNat + size < obj.base.toNat
 
@@ -157,27 +145,52 @@ structure MemoryState.CanPlace (mem : MemoryState) (base size : UInt64) : Prop w
   fits : base.toNat + size.toNat + 1 ≤ 2 ^ 64
   apart : ∀ obj ∈ mem.objects, obj.Apart base size.toNat
 
-/--
-  An allocation of `size` bytes may fail: it does not fit above every existing object.
+/-- Availability in this layout, independent of any placement strategy.
+The LLVM object size limit is checked separately by `memorySize`. -/
+def MemoryState.CanAllocate (mem : MemoryState) (size : UInt64) : Prop :=
+  ∃ base, mem.CanPlace base size
 
-  This is conservative: a gap between objects might still fit it. But an allocation that
-  could fail at any time would let every target with an allocation fail, and a failing
-  target refines nothing. Failing only here keeps failures where the interpreter fails today.
--/
-def MemoryState.MayRunOut (mem : MemoryState) (size : UInt64) : Prop :=
-  2 ^ 64 < mem.nextBase + size.toNat + 1
+/-- Local exhaustion. Different earlier choices may have left a larger contiguous gap. -/
+def MemoryState.OutOfMemory (mem : MemoryState) (size : UInt64) : Prop :=
+  ¬ mem.CanAllocate size
+
+namespace MemoryState
+variable {m : MemoryState} {base size : UInt64}
+
+theorem canAllocate_of_canPlace (h : m.CanPlace base size) : m.CanAllocate size :=
+  ⟨base, h⟩
+
+theorem not_outOfMemory_of_canPlace (h : m.CanPlace base size) : ¬ m.OutOfMemory size :=
+  fun oom => oom (canAllocate_of_canPlace h)
+
+theorem CanPlace.valid (h : m.CanPlace base size) (small : size.toNat < MemoryObject.sizeLimit) :
+    (MemoryObject.mk base size.toNat).Valid :=
+  ⟨small, Nat.lt_of_succ_le h.fits⟩
+
+instance (mem : MemoryState) (addr len : UInt64) : Decidable (mem.CanPlace addr len) :=
+  decidable_of_iff (addr.toNat % objectAlignment.toNat = 0 ∧ arenaSize.toNat ≤ addr.toNat ∧
+    addr.toNat + len.toNat + 1 ≤ 2 ^ 64 ∧ ∀ obj ∈ mem.objects,
+      obj.base.toNat + obj.size < addr.toNat ∨ addr.toNat + len.toNat < obj.base.toNat)
+    ⟨fun ⟨a, b, c, d⟩ => ⟨a, b, c, d⟩, fun h => ⟨h.aligned, h.aboveArena, h.fits, h.apart⟩⟩
+
+end MemoryState
 
 /-- Record a new object of `size` bytes at `base`, and return a pointer to its start. -/
 def MemoryState.place (mem : MemoryState) (base size : UInt64) : MemoryState × Pointer :=
   ({ mem with objects := mem.objects.push ⟨base, size.toNat⟩ }, ⟨some mem.objects.size, base⟩)
 
-/-!
-  ## Allocation: the bump allocator
+/-! ## Deterministic allocation -/
 
-  The allocator of the `Interp` interpreter, and the default of the CTree runner
-  (`defaultChoice`): every object goes at `nextBase`. It is one legal choice among many
-  (`canPlace_nextBase`), and fails exactly when the memory model allows (`bumpBase?_eq_none`).
+/--
+  The lowest address past every object, with a guard byte, and past the arena, rounded up
+  to `objectAlignment`. Everything from here up is free.
+
+  This is only a fast path. Lower gaps can still be usable.
 -/
+def MemoryState.nextBase (mem : MemoryState) : Nat :=
+  let past := mem.objects.foldl (init := arenaSize.toNat) fun past obj =>
+    max past (obj.base.toNat + obj.size + 1)
+  (past + objectAlignment.toNat - 1) / objectAlignment.toNat * objectAlignment.toNat
 
 /-- Every term of a running `max` is below its result. -/
 private theorem le_foldl_max (f : MemoryObject → Nat) (l : List MemoryObject) (init : Nat) :
@@ -217,7 +230,7 @@ theorem MemoryState.canPlace_nextBase (mem : MemoryState) (size : UInt64)
 
 /--
   The bump allocator's placement: `nextBase`, or `none` if the object does not fit in the
-  address space.
+  remaining tail of the address space.
 -/
 def MemoryState.bumpBase? (mem : MemoryState) (size : UInt64) :
     Option { base : UInt64 // mem.CanPlace base size } :=
@@ -225,27 +238,96 @@ def MemoryState.bumpBase? (mem : MemoryState) (size : UInt64) :
     some ⟨mem.nextBase.toUInt64, mem.canPlace_nextBase size h⟩
   else none
 
-/-- The bump allocator runs out of memory only where the memory model allows it. -/
-theorem MemoryState.bumpBase?_eq_none {mem : MemoryState} {size : UInt64}
-    (h : mem.bumpBase? size = none) : mem.MayRunOut size := by
-  simp only [bumpBase?] at h
-  split at h
-  · cases h
-  · simp only [MayRunOut]; omega
+namespace MemoryState
 
-/--
-  Allocate `size` bytes with the bump allocator and return a pointer to the start of the
-  allocation.
+/-- A gap starts at the arena or immediately after an object's guard byte.
+Compute boundaries in Nat so that even an invalid input cannot wrap a bound. -/
+private def boundaries (m : MemoryState) : List Nat :=
+  arenaSize.toNat :: m.objects.toList.map (fun obj => obj.base.toNat + obj.size + 1)
 
-  An oversized object is UB. If the bump allocator cannot fit a valid object
-  and its guard byte, interpretation fails. CTree LLVM allocations can also
-  choose other legal placements after checking the size with `memorySize`.
--/
-def MemoryState.alloc (mem : MemoryState) (size : UInt64) : Interp (MemoryState × Pointer) :=
+private def alignBase (n : Nat) : UInt64 :=
+  ((n + objectAlignment.toNat - 1) / objectAlignment.toNat * objectAlignment.toNat).toUInt64
+
+/-- Slide a legal base down to the first aligned address after the largest
+preceding boundary. Objects on the right stay disjoint because the end only decreases. -/
+private theorem boundary_complete {m : MemoryState} {base size : UInt64}
+    (h : m.CanPlace base size) : ∃ n ∈ m.boundaries, m.CanPlace (alignBase n) size := by
+  let left := m.boundaries.filter (· ≤ base.toNat)
+  have arena : arenaSize.toNat ∈ left :=
+    List.mem_filter.mpr ⟨List.mem_cons_self, decide_eq_true h.aboveArena⟩
+  let n := left.max (List.ne_nil_of_mem arena)
+  have hn : n ∈ left := List.max_mem _
+  obtain ⟨mem, le⟩ := List.mem_filter.mp hn
+  have bound : n ≤ base.toNat := of_decide_eq_true le
+  have lower : arenaSize.toNat ≤ n := List.le_max_of_mem arena
+  have aligned := h.aligned
+  have width : objectAlignment.toNat = 16 := rfl
+  rw [width] at aligned
+  have round : (alignBase n).toNat = (n + 15) / 16 * 16 := by
+    unfold alignBase
+    have room := base.toNat_lt
+    rw [width, UInt64.toNat_ofNat_of_lt' (by simp only [UInt64.size]; omega)]
+    omega
+  have upper : (alignBase n).toNat ≤ base.toNat := by omega
+  refine ⟨n, mem, ?_, by omega, by have := h.fits; omega, ?_⟩
+  · rw [width, round]; omega
+  · intro obj ho
+    rcases h.apart obj ho with before | after
+    · have hx : obj.base.toNat + obj.size + 1 ∈ left := by
+        apply List.mem_filter.mpr
+        exact ⟨List.mem_cons_of_mem _ (List.mem_map.mpr ⟨obj, by simpa, rfl⟩),
+          decide_eq_true before⟩
+      have : obj.base.toNat + obj.size + 1 ≤ n := List.le_max_of_mem hx
+      exact Or.inl (by omega)
+    · exact Or.inr (by omega)
+
+/-- Try the bump placement first. Only on overflow, test at most one candidate
+per object plus the arena start, in object-table order. -/
+def findBase? (m : MemoryState) (size : UInt64) : Option {b // m.CanPlace b size} :=
+  match m.bumpBase? size with
+  | some b => some b
+  | none =>
+    let fits := fun n => decide (m.CanPlace (alignBase n) size)
+    match h : m.boundaries.find? fits with
+    | some n => some ⟨alignBase n, of_decide_eq_true (List.find?_some (p := fits) h)⟩
+    | none => none
+
+theorem findBase?_eq_none_iff {m : MemoryState} {size : UInt64} :
+    m.findBase? size = none ↔ m.OutOfMemory size := by
+  constructor
+  · intro h ⟨base, legal⟩
+    obtain ⟨n, hn, ok⟩ := boundary_complete legal
+    unfold findBase? at h
+    split at h
+    · cases h
+    dsimp only at h
+    split at h
+    · cases h
+    · next heq => exact List.find?_eq_none.mp heq n hn (decide_eq_true ok)
+  · intro oom
+    cases m.findBase? size with
+    | none => rfl
+    | some b => exact (not_outOfMemory_of_canPlace b.property oom).elim
+
+theorem findBase?_isSome_iff {m : MemoryState} {size : UInt64} :
+    (m.findBase? size).isSome ↔ m.CanAllocate size := by
+  simp [Option.isSome_iff_ne_none, findBase?_eq_none_iff, OutOfMemory]
+
+/-- Keep the original bump-only policy for non-LLVM stack operations and symbol setup. -/
+def allocBump (mem : MemoryState) (size : UInt64) : Interp (MemoryState × Pointer) :=
   if size.toNat ≥ MemoryObject.sizeLimit then Interp.ub none else
   match mem.bumpBase? size with
   | some base => return mem.place base.1 size
   | none => Interp.fail none
+
+/-- Deterministic LLVM allocation. Exhaustion of all legal placements is OOM. -/
+def alloc (mem : MemoryState) (size : UInt64) : Interp (MemoryState × Pointer) :=
+  if size.toNat ≥ MemoryObject.sizeLimit then Interp.ub none else
+  match mem.findBase? size with
+  | some base => return mem.place base.1 size
+  | none => Interp.oom none
+
+end MemoryState
 
 /--
   Check if an access of `size` bytes at `p` is allowed.

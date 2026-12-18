@@ -19,7 +19,7 @@ open _root_.CTree
 
 public section
 
-variable {EIn : Type} {E : EIn → Type} [ErrorE -< E] [UBE -< E]
+variable {EIn : Type} {E : EIn → Type} [ErrorE -< E] [UBE -< E] [OOME -< E]
 variable {C'In : Type} {C' : C'In → Type}
 variable (f : Array RuntimeValue × MemoryState × Option ControlFlowAction →
   Array RuntimeValue × MemoryState × Option ControlFlowAction → Prop)

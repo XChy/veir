@@ -8,7 +8,7 @@ public section
 namespace Veir
 
 /--
-  The interpreter monad. An interpretation step has three outcomes. UB is a property
+  The interpreter monad. An interpretation step has four outcomes. UB is a property
   of the execution, not of any value, so it lives here rather than inside
   `RuntimeValue` or `LLVM.Int`.
 -/
@@ -17,6 +17,8 @@ inductive Interp (α : Type) where
   | fail (op : Option OperationPtr)
   /-- Execution triggered undefined behaviour at `op`, if known. -/
   | ub (op : Option OperationPtr)
+  /-- Resource exhaustion stops execution without granting arbitrary behavior. -/
+  | oom (op : Option OperationPtr)
   /-- Successful execution producing `a`. -/
   | ok (a : α)
 deriving Inhabited
@@ -25,10 +27,12 @@ deriving Inhabited
 def Interp.map {α β : Type} (f : α → β) : Interp α → Interp β
   | .fail op => .fail op
   | .ub op => .ub op
+  | .oom op => .oom op
   | .ok a => .ok (f a)
 
 @[simp, grind =] theorem Interp.map_fail : Interp.map f (.fail op) = .fail op := rfl
 @[simp, grind =] theorem Interp.map_ub : Interp.map f (.ub op) = .ub op := rfl
+@[simp, grind =] theorem Interp.map_oom : Interp.map f (.oom op) = .oom op := rfl
 @[simp, grind =] theorem Interp.map_ok : Interp.map f (.ok a) = .ok (f a) := rfl
 
 instance : Monad Interp where
@@ -36,6 +40,7 @@ instance : Monad Interp where
   bind x f := match x with
     | .fail op => .fail op
     | .ub op => .ub op
+    | .oom op => .oom op
     | .ok a => f a
   map := Interp.map
 
@@ -96,12 +101,15 @@ theorem Interp.admissible_of_ub {α : Type} (P : Interp α → Prop) (hub : P (.
     (Interp.ok a >>= f) = f a := rfl
 @[simp, grind =] theorem Interp.bind_ub (f : α → Interp β) :
     ((.ub op : Interp α) >>= f) = .ub op := rfl
+@[simp, grind =] theorem Interp.bind_oom (f : α → Interp β) :
+    ((.oom op : Interp α) >>= f) = .oom op := rfl
 @[simp, grind =] theorem Interp.bind_fail (f : α → Interp β) :
     ((.fail op : Interp α) >>= f) = .fail op := rfl
 @[grind =] theorem Interp.bind_def {α β : Type} (x : Interp α) (f : α → Interp β) :
     (x >>= f) = match x with
       | .fail op => .fail op
       | .ub op => .ub op
+      | .oom op => .oom op
       | .ok a => f a := rfl
 @[simp, grind =] theorem Interp.liftOption_none : ((none : Option α) : Interp α) = .fail none := rfl
 @[simp, grind =] theorem Interp.liftOption_some (a : α) : ((some a : Option α) : Interp α) = .ok a := rfl
@@ -132,6 +140,7 @@ instance : Lean.Order.MonoBind Interp where
     cases a
     · simp only [Interp.bind_fail]; exact Lean.Order.PartialOrder.rel_refl
     · simp only [Interp.bind_ub]; exact Lean.Order.PartialOrder.rel_refl
+    · simp only [Interp.bind_oom]; exact Lean.Order.PartialOrder.rel_refl
     · simp only [Interp.bind_ok]; exact h _
 
 /-- Whether the interpretation failed, at any operation. -/
@@ -146,11 +155,18 @@ def Interp.isUB : Interp α → Bool
   | .ub _ => true
   | _ => false
 
-/-- If reporting any failure or UB, blame `op` for it. -/
+/-- Resource exhaustion is distinct from UB and interpreter failure. -/
+@[expose, simp, grind]
+def Interp.isOOM : Interp α → Bool
+  | .oom _ => true
+  | _ => false
+
+/-- If reporting any terminal error, blame `op` for it. -/
 @[expose]
 def Interp.withBlame (op : OperationPtr) : Interp α → Interp α
   | .fail none => .fail (some op)
   | .ub none => .ub (some op)
+  | .oom none => .oom (some op)
   | x => x
 
 @[simp, grind =] theorem Interp.withBlame_ok : (Interp.ok a).withBlame op = .ok a := rfl
@@ -166,6 +182,9 @@ def Interp.withBlame (op : OperationPtr) : Interp α → Interp α
 @[simp, grind =] theorem Interp.isUB_withBlame (x : Interp α) :
     (x.withBlame op).isUB = x.isUB := by
   unfold Interp.withBlame; split <;> rfl
+@[simp, grind =] theorem Interp.isOOM_withBlame (x : Interp α) :
+    (x.withBlame op).isOOM = x.isOOM := by
+  unfold Interp.withBlame; split <;> rfl
 
 /-! ## Refinement -/
 
@@ -173,7 +192,8 @@ def Interp.withBlame (op : OperationPtr) : Interp α → Interp α
 An interpretation result `source` is refined by `target` given a refinement relation `R`
 on the underlying values. This asserts:
 * every well-defined outcome `.ok a` of `source` must be matched by an outcome
-  `.ok b` of `target` with `R a b`;
+  `.ok b` of `target` with `R a b`, or the target may run out of memory.
+* source OOM can only be matched by target OOM.
 * when `source` is undefined behaviour (`.ub`) or failed interpretation (`.fail`), `target`
   is unconstrained
 -/
@@ -183,6 +203,7 @@ def Interp.isRefinedBy (R : α → β → Prop) (source : Interp α) (target : I
   | .ok a, .ok b => R a b
   | .ub _, _ => True
   | .fail _, _ => True
+  | _, .oom _ => True
   | _, _ => False
 
 /-- Any outcome is refined by itself. -/
@@ -194,6 +215,7 @@ theorem Interp.isRefinedBy_eq_bind_left {α β : Type} {x y : Interp α}
     (h : Interp.isRefinedBy Eq x y) (f : α → Interp β) :
     Interp.isRefinedBy Eq (x >>= f) (y >>= f) := by
   cases x <;> cases y <;> simp [Interp.isRefinedBy] at h ⊢
+  case ok.oom a _ => cases f a <;> trivial
   subst h
   exact Interp.isRefinedBy_eq_refl _
 
@@ -207,9 +229,10 @@ theorem Interp.isRefinedBy_eq_bind_right {α β : Type} (x : Interp α) {f g : �
 
 /-- A computation that succeeds wherever another does, with the same result. -/
 theorem Interp.isRefinedBy_eq_of_ok {α : Type} {x y : Interp α}
-    (h : ∀ a, x = .ok a → y = .ok a) : Interp.isRefinedBy Eq x y := by
+    (h : ∀ a, x = .ok a → y = .ok a) (oom : x.isOOM → y.isOOM) : Interp.isRefinedBy Eq x y := by
   cases x with
   | ok a => rw [h a rfl]; exact Interp.isRefinedBy_eq_refl _
+  | oom op => cases y <;> simp_all [Interp.isRefinedBy]
   | _ => simp [Interp.isRefinedBy]
 
 /-- A refinement followed by a computation that succeeds with the same result. -/

@@ -320,13 +320,23 @@ theorem Interp.isRefinedBy_ub_target :
     Interp.isRefinedBy R (.ub op) target := by
   simp only [Interp.isRefinedBy]
 
-/-- `ok` is only refined by `ok` values that satisfy the given refinement relation. -/
+/-- A target that exhausts memory stops at the current observation boundary. -/
+@[simp, grind .]
+theorem Interp.isRefinedBy_target_oom :
+    Interp.isRefinedBy R source (.oom op) := by
+  cases source <;> trivial
+
+@[simp, grind =]
+theorem Interp.isRefinedBy_oom_iff :
+    Interp.isRefinedBy R (.oom op) target ↔ target.isOOM := by
+  cases target <;> simp [Interp.isRefinedBy]
+
+/-- A defined result requires a related return or target exhaustion. -/
 @[simp, grind =]
 theorem Interp.isRefinedBy_ok_target_iff :
     Interp.isRefinedBy R (.ok sourceRes) target ↔
-    ∃ targetRes, target = .ok targetRes ∧ R sourceRes targetRes := by
-  simp only [Interp.isRefinedBy]
-  rcases target with _ | (_ | _) <;> grind
+    target.isOOM ∨ ∃ targetRes, target = .ok targetRes ∧ R sourceRes targetRes := by
+  cases target <;> simp [Interp.isRefinedBy]
 
 /-! ## ValueMapping -/
 

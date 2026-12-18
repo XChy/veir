@@ -90,7 +90,7 @@ def Riscv_Stack.interpretOp' (opType : Veir.Riscv_Stack) (properties : propertie
     : Interp ((Array RuntimeValue) × MemoryState × Option ControlFlowAction) :=
   match opType with
   | .alloca => do
-    let (mem, addr) ← mem.alloc properties.size.toNat.toUInt64
+    let (mem, addr) ← mem.allocBump properties.size.toNat.toUInt64
     return (#[.reg (LLVM.Int.toReg (Data.LLVM.Ptr.toInt (.val addr)))], mem, none)
 
 instance : HasOpInfo Riscv_Stack where

@@ -65,6 +65,9 @@ def resolveEntryPoint (ctx : IRContext OpCode) (moduleOp : OperationPtr) :
 /-- The value of an interpretation that must succeed before `main` can run. -/
 private def expectOk (what : String) : Interp α → IO α
   | .ok a => pure a
+  | .oom _ => do
+    IO.println "Out of memory"
+    IO.Process.exit 0
   | .ub _ => do
     IO.println "Undefined behavior"
     IO.Process.exit 0
@@ -92,7 +95,7 @@ partial def allocateGlobals (ctx : WfIRContext OpCode) (op : Option OperationPtr
         | IO.eprintln s!"error: cannot size global {name}"; IO.Process.exit 1
       -- The new object is the last one.
       let index := mem.objects.size
-      let (mem, ptr) ← expectOk name (memorySize size >>= mem.alloc)
+      let (mem, ptr) ← expectOk name (memorySize size >>= mem.allocBump)
       pure ({ mem with globals := mem.globals.insert name index }, pending.push (op, ptr),
         functions)
     | _ =>
@@ -100,7 +103,7 @@ partial def allocateGlobals (ctx : WfIRContext OpCode) (op : Option OperationPtr
       | some funcOp =>
         let name := "@" ++ String.fromUTF8! funcOp.getSymName.value
         let index := mem.objects.size
-        let (mem, _) ← expectOk name (mem.alloc 0)
+        let (mem, _) ← expectOk name (mem.allocBump 0)
         pure ({ mem with globals := mem.globals.insert name index }, pending,
           functions.insert name op)
       | none => pure (mem, pending, functions)
@@ -202,6 +205,10 @@ def main (args : List String) : IO Unit := do
     let result := result.map (·.2)
     match result with
     | .ok results => IO.println s!"Program output: {results}"
+    | .oom op? =>
+      IO.println "Out of memory"
+      if let some op := op? then
+        IO.println (source.formatAt op "note" "allocation exhausted memory here")
     | .ub op? =>
       IO.println "Undefined behavior"
       if let some op := op? then

@@ -1,6 +1,6 @@
-// RUN: not veir-interpret %s 2>&1 | filecheck %s
-// RUN: CTREE_FAIL_CHECK
-// NO_CROSS_CHECK: exhaustion depends on the interpreter's allocation policy.
+// RUN: veir-interpret %s | filecheck %s
+// RUN: CTREE
+// NO_CROSS_CHECK: exhaustion depends on the finite address space model.
 
 // Each allocation has a legal size, but together they exhaust the address space.
 "builtin.module"() ({
@@ -12,6 +12,4 @@
   }) : () -> ()
 }) : () -> ()
 
-// CHECK: error: failed to interpret operation
-// CHECK-NEXT: %b = "llvm.alloca"
-// CTREE: error: failed to interpret module
+// CHECK: Out of memory

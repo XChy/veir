@@ -36,18 +36,88 @@ theorem MemoryState.checkAccess_no_wrap {mem : MemoryState} {p : Data.Pointer} {
       · cases ok
     · cases ok
 
-/-- A successful allocation respects both LLVM object bounds. -/
-theorem MemoryState.alloc_valid {mem mem' : MemoryState} {size : UInt64} {p : Data.Pointer}
-    (ok : mem.alloc size = .ok (mem', p)) :
-    (MemoryObject.mk p.address size.toNat).Valid := by
-  unfold MemoryState.alloc at ok
+namespace MemoryState
+
+variable {m : MemoryState} {base size : UInt64}
+
+/-- A placement issues the first unused object ID, regardless of address order. -/
+theorem place_fresh (m : MemoryState) (base size : UInt64) :
+    (m.place base size).2 = ⟨some m.objects.size, base⟩ ∧
+    m.objects[m.objects.size]? = none ∧
+    (m.place base size).1.getObject? (m.place base size).2 = some ⟨base, size.toNat⟩ := by
+  simp [place, getObject?, Array.getElem?_push]
+
+theorem place_preserves_object {i : Nat} {obj : MemoryObject} (old : m.objects[i]? = some obj) :
+    (m.place base size).1.objects[i]? = some obj := by
+  have ne : i ≠ m.objects.size := by intro h; subst i; simp at old
+  simp [place, Array.getElem?_push, ne, old]
+
+/-- Bytes include their poison masks and provenance fragments. -/
+theorem place_byte (m : MemoryState) (base size addr : UInt64) :
+    (m.place base size).1.byte addr = m.byte addr := by
+  simp [place, byte]
+
+theorem place_preserves_access {p : Data.Pointer} {len : UInt64}
+    (ok : m.checkAccess p len = .ok ()) :
+    (m.place base size).1.checkAccess p len = .ok () := by
+  by_cases hz : len = 0
+  · simp [checkAccess, hz]
+  simp only [checkAccess, hz, ↓reduceIte] at ok ⊢
+  split at ok
+  · next hw =>
+      split at ok
+      · next ha =>
+          obtain ⟨obj, ho, holds⟩ := Array.any_eq_true'.mp ha
+          have any : (m.place base size).1.objects.any (·.holds p.address len.toNat) :=
+            Array.any_eq_true'.mpr ⟨obj, by simp [place, ho], holds⟩
+          simp [hw, any]
+      · cases ok
+  · next hw =>
+      split at ok
+      · next obj found =>
+          have keep : (m.place base size).1.getObject? p = some obj := by
+            unfold getObject? at found ⊢
+            cases hp : p.object <;> simp [hp] at found ⊢
+            exact place_preserves_object found
+          simpa [hw, keep] using ok
+      · cases ok
+
+/-- For size-checked requests the interpreter reports OOM exactly on exhaustion. -/
+theorem alloc_oom_iff (small : size.toNat < MemoryObject.sizeLimit) :
+    m.alloc size = .oom none ↔ m.OutOfMemory size := by
+  rw [← findBase?_eq_none_iff]
+  unfold alloc
+  rw [ite_eq_right (Nat.not_le.mpr small)]
+  cases m.findBase? size <;> simp
+
+theorem alloc_exists_iff (small : size.toNat < MemoryObject.sizeLimit) :
+    (∃ result, m.alloc size = .ok result) ↔ m.CanAllocate size := by
+  rw [← findBase?_isSome_iff]
+  unfold alloc
+  rw [ite_eq_right (Nat.not_le.mpr small)]
+  cases m.findBase? size <;> simp
+
+/-- Every successful deterministic result witnesses the same placement
+specification as a successful CTree choice. -/
+theorem alloc_spec {result : MemoryState × Data.Pointer} (ok : m.alloc size = .ok result) :
+    size.toNat < MemoryObject.sizeLimit ∧ m.CanPlace result.2.address size ∧
+      result = m.place result.2.address size := by
+  unfold alloc at ok
   split at ok
   · cases ok
   split at ok
   · next base _ =>
       cases ok
-      exact ⟨Nat.lt_of_not_ge (by assumption), Nat.lt_of_succ_le base.property.fits⟩
+      exact ⟨Nat.lt_of_not_ge (by assumption), base.property, rfl⟩
   · cases ok
+
+end MemoryState
+
+/-- A successful allocation respects both LLVM object bounds. -/
+theorem MemoryState.alloc_valid {mem mem' : MemoryState} {size : UInt64} {p : Data.Pointer}
+    (ok : mem.alloc size = .ok (mem', p)) :
+    (MemoryObject.mk p.address size.toNat).Valid :=
+  (alloc_spec ok).2.1.valid (alloc_spec ok).1
 
 variable {OpInfo : Type} [HasOpInfo OpInfo]
 variable {ctx ctx' : WfIRContext OpInfo}
@@ -596,6 +666,7 @@ theorem interpretOpList_cons :
     match interpretOp op state with
     | .fail o => .fail o
     | .ub o => .ub o
+    | .oom o => .oom o
     | .ok (state', none) => interpretOpList l state' (by grind)
     | .ok (state', some cf) => .ok (state', some cf) := by
   simp [interpretOpList, bind, pure]
@@ -607,6 +678,7 @@ theorem interpretOpList_append :
     | .ok (state', none) => interpretOpList l₂ state' (by grind)
     | .ok (state', some cf) => .ok (state', some cf)
     | .ub o => .ub o
+    | .oom o => .oom o
     | .fail o => .fail o := by
   induction l₁ generalizing state
   · simp
@@ -625,6 +697,7 @@ theorem interpretTerminatedOpList_cons {ctx : WfIRContext OpCode}
     match interpretOp op state with
     | .fail o => .fail o
     | .ub o => .ub o
+    | .oom o => .oom o
     | .ok (state', none) => interpretTerminatedOpList l state' (by grind)
     | .ok (state', some cf) => .ok (state', cf) := by
   simp [interpretTerminatedOpList, interpretOpList_cons, bind, pure]
@@ -636,6 +709,7 @@ theorem interpretTerminatedOpList_append :
     | .ok (state', none) => interpretTerminatedOpList l₂ state' (by grind)
     | .ok (state', some cf)=> .ok (state', cf)
     | .ub o => .ub o
+    | .oom o => .oom o
     | .fail o => .fail o := by
   simp [interpretTerminatedOpList, interpretOpList_append, bind, pure]
   grind
@@ -646,6 +720,7 @@ theorem interpretOpChain_of_next!_eq_some {state' : InterpreterState ctx}
     match interpretOp op state' (by grind) with
     | .fail o => .fail o
     | .ub o => .ub o
+    | .oom o => .oom o
     | .ok (state'', none) => interpretOpChain op' state'' (by grind)
     | .ok (state'', some cf) => .ok (state'', cf) := by
   rw [interpretOpChain]
@@ -658,6 +733,7 @@ theorem interpretOpChain_of_next!_eq_none {state' : InterpreterState ctx}
     match interpretOp op state' (by grind) with
     | .fail o => .fail o
     | .ub o => .ub o
+    | .oom o => .oom o
     | .ok (_, none) => .fail none
     | .ok (state'', some cf) => .ok (state'', cf) := by
   rw [interpretOpChain]

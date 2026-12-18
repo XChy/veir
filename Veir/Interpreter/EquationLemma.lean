@@ -300,8 +300,9 @@ theorem InterpreterState.DefinesDominating.interpretOp_ne_fail
   have hconforms : RuntimeValue.ArrayConforms operandValues (op.getOperandTypes! ctx.raw) := by
     grind [VariableState.getOperandValues_conforms]
   have hne := interpretOp'_ne_fail opVerif hconforms state.memory
-  rcases hresValues : op.interpret ctx operandValues state.memory with _ | _ | ⟨resValues, mem', act⟩
+  rcases hresValues : op.interpret ctx operandValues state.memory with _ | _ | _ | ⟨resValues, mem', act⟩
   · simp [hresValues] at hne
+  · simp
   · simp
   · simp only [liftM, monadLift, MonadLift.monadLift]
     have := interpretOp'_results_conform opVerif hconforms hresValues
@@ -329,8 +330,9 @@ theorem InterpreterState.DefinesDominating.interpretOpList_ne_fail
     have headInRoot : root.Ancestor a ctx := by
       grind [IRNode.Ancestor.of_ancestor_parent_of_parent_descendant]
     simp only [interpretOpList_cons]
-    rcases hi : interpretOp a state (by grind) with _ | _ | ⟨s, act⟩
+    rcases hi : interpretOp a state (by grind) with _ | _ | _ | ⟨s, act⟩
     · grind [InterpreterState.DefinesDominating.interpretOp_ne_fail]
+    · simp
     · simp
     · grind [interpretOp_DefinesDominating hDom headParent blockReachable.parent hi]
 
@@ -356,9 +358,10 @@ theorem interpretOpList_equationLemmaAt {ctx : WfIRContext OpCode}
     have : head = fstOp := by grind
     subst head
     simp only [interpretOpList_cons] at hrun
-    rcases hi : interpretOp fstOp state headInBounds with _ | _ | ⟨s, act⟩ <;>
+    rcases hi : interpretOp fstOp state headInBounds with _ | _ | _ | ⟨s, act⟩ <;>
       simp only [hi] at hrun
     · simp at hrun
+    · grind
     · grind
     · have headRooted : fstOp.RootedAt root ctx := blockRooted.of_parent (by grind)
       have hAfter : s.EquationLemmaAt (InsertPoint.after fstOp ctx.raw block) := by
@@ -383,9 +386,10 @@ theorem interpretOpList_DefinesDominating {ctx : WfIRContext OpCode}
     obtain ⟨headInBounds, headParent, headNext, hChainTail⟩ := hChain
     obtain rfl : a = fstOp := by simpa using head
     simp only [interpretOpList_cons] at hrun
-    rcases hi : interpretOp a state headInBounds with _ | _ | ⟨s, act⟩ <;>
+    rcases hi : interpretOp a state headInBounds with _ | _ | _ | ⟨s, act⟩ <;>
       simp only [hi] at hrun
     · simp at hrun
+    · grind
     · grind
     · cases act
       case none =>

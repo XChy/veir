@@ -226,6 +226,7 @@ def interpretBlockCFG (blockPtr : BlockPtr) (values : Array RuntimeValue) {ctx :
     else
       .fail none
   | .ub op => .ub op
+  | .oom op => .oom op
   | .fail op => .fail op
 partial_fixpoint
 

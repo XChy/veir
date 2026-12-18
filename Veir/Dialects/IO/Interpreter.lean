@@ -54,7 +54,7 @@ def Io.randomBytes [IoE -< E] (len : Nat) : CTree E C ByteArray :=
 def Io.selfAddress [IoE -< E] : CTree E C Nat :=
   CTree.trigger (SubE := IoE) (.selfAddrE)
 
-def Io.interpretOpCTree [ErrorE -< E] [UBE -< E] [IoE -< E] (opType : Veir.Io)
+def Io.interpretOpCTree [ErrorE -< E] [UBE -< E] [OOME -< E] [IoE -< E] (opType : Veir.Io)
     (properties : propertiesOf opType)
     (_resultTypes : Array TypeAttr) (operands : Array RuntimeValue)
     (_blockOperands : Array BlockPtr) (mem : MemoryState)

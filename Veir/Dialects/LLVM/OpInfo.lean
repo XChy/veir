@@ -1881,7 +1881,7 @@ def Llvm.interpretOp' (opType : Veir.Llvm) (properties : propertiesOf opType)
     let some p := mem.pointerToGlobal properties.global_name.value | none
     return (#[.addr (.val p)], mem, none)
   | .alloca => do
-    /- This places the object with the bump allocator (`MemoryState.alloc`). The semantics,
+    /- This uses the complete deterministic allocator (`MemoryState.alloc`). The semantics,
        which allows any legal placement, is the case in `Llvm.interpretOpCTree`. -/
     let [.int _ (.val count)] := operands.toList | none
     /- `alloca T, N` reserves `N` strides of `T`, as in LLVM. -/

@@ -109,7 +109,7 @@ theorem interpretOp_monotone
       (interpretOp op' state' opIn') := by
   -- If the source interpretation fails, then the refinement is trivial
   by_cases hsource : (interpretOp op state opIn).isFail
-  · rcases h : interpretOp op state opIn with _ | _ | _ <;> simp_all [Interp.isRefinedBy]
+  · cases h : interpretOp op state opIn <;> simp_all [Interp.isRefinedBy]
   -- Source/target operands are defined.
   have ⟨operands, hSrcOps⟩ : ∃ operands, state.variables.getOperandValues op = some operands := by
     grind [interpretOp]
@@ -123,19 +123,36 @@ theorem interpretOp_monotone
   have hInterp'Eq : op'.interpret ctx'.raw operands' state'.memory =
                     op.interpret ctx.raw operands' state'.memory := by
      grind [interpretOp'_opType_cast, cases ValueMapping.PreservesOperation]
+  have oom_op {ctx : WfIRContext OpCode} {state : InterpreterState ctx}
+      {op : OperationPtr} {vs : Array RuntimeValue} (h : state.variables.getOperandValues op = some vs)
+      (bound : op.InBounds ctx.raw) :
+      (interpretOp op state bound).isOOM = (op.interpret ctx.raw vs state.memory).isOOM := by
+    simp only [interpretOp, h, Interp.isOOM_withBlame]
+    cases op.interpret ctx.raw vs state.memory <;>
+      simp [liftM, monadLift, MonadLift.monadLift] <;> grind
+  have ht := oom_op (state := state') hTgtOps opIn'
+  rw [hInterp'Eq] at ht
   /- Do a case analysis on the source interpretation -/
-  rcases hsrc : interpretOp op state opIn with _ | _ | ⟨state₂, act⟩
+  rcases hsrc : interpretOp op state opIn with _ | _ | _ | ⟨state₂, act⟩
   · -- If the source interpretation fails, then the refinement is trivial
     simp [Interp.isRefinedBy]
   · /- If the source interpretation returns UB, then the refinement holds trivially. -/
     simp
-  · /- If the source interpretation returns a new state, we need to prove that (1) the target
-       interpretation also returns a new state, and (2) the new states are in the refinement relation. -/
+  · have hs := oom_op (state := state) hSrcOps opIn
+    rw [hsrc] at hs
+    simp only [Interp.isRefinedBy_oom_iff, ht]
+    cases he : op.interpret ctx.raw operands state.memory <;>
+      simp [he] at hs hPR1 ⊢
+    exact hPR1
+  · -- The target can either exhaust memory or return a related state.
     simp only [Interp.isRefinedBy_ok_target_iff, Prod.exists]
     have ⟨resValues, hinterp', hResValues⟩ :=
       (interpretOp_ok_iff_of_getOperandValues_eq_some hSrcOps).mp hsrc
     simp only [hinterp', Interp.isRefinedBy_ok_target_iff, OperationResult.isRefinedBy,
       Prod.exists] at hPR1
+    rcases hPR1 with oom | hPR1
+    · exact .inl (ht.trans oom)
+    right
     have ⟨resValues', memory'₂, act', hinterp'Tgt, ⟨resValuesRef, memoryRef, actRef⟩⟩ := hPR1
     simp only [← hInterp'Eq] at hinterp'Tgt
     simp only [interpretOp, hTgtOps, bind, hinterp'Tgt, liftM, monadLift, MonadLift.monadLift]
@@ -179,14 +196,17 @@ theorem interpretOpList_mono
       hState (hPreserves a (by grind)) (by grind)
     simp only [interpretOpList_cons]
     /- Case analysis on the interpretation of the head operation `a` in the source. -/
-    rcases hsrc : interpretOp a state (opsInBounds a (by grind)) with _ | _ | ⟨s, act⟩
+    rcases hsrc : interpretOp a state (opsInBounds a (by grind)) with _ | _ | _ | ⟨s, act⟩
     · /- Source operation fails: interpreting the list returns `.fail`, refinement is trivial. -/
       simp [Interp.isRefinedBy]
     · /- Source operation is UB, which is refined by anything. -/
       simp
-    · /- Source operation succeeds with new state `s` and action `act`. This means that the target
-      operation also succeeds with a refined state `s'` and action `act'`. -/
+    · simp only [hsrc, Interp.isRefinedBy_oom_iff] at refinesHead
+      cases h : interpretOp a state' (opsInBounds' a (by grind)) <;> simp_all only [Interp.isOOM, Bool.false_eq_true, Interp.isRefinedBy_target_oom]
+    · -- A target OOM ends the list before the continuation.
       simp only [hsrc, Interp.isRefinedBy_ok_target_iff] at refinesHead
+      rcases refinesHead with oom | refinesHead
+      · cases h : interpretOp a state' (opsInBounds' a (by grind)) <;> simp [h] at oom ⊢
       obtain ⟨⟨s', act'⟩, htgt, hsRef, hactRef⟩ := refinesHead
       simp only [htgt]
       /- Case analysis on the action. -/
@@ -224,10 +244,14 @@ theorem interpretTerminatedOpList_mono
       (interpretTerminatedOpList ops state) (interpretTerminatedOpList ops state') := by
   have hList := interpretOpList_mono ctx'Verif opsInBounds opsInBounds' hState hFrame
   simp only [interpretTerminatedOpList, bind]
-  rcases hsrc : interpretOpList ops state (by grind) with _ | _ | ⟨s, act⟩
+  rcases hsrc : interpretOpList ops state (by grind) with _ | _ | _ | ⟨s, act⟩
   · simp [Interp.isRefinedBy]
   · exact Interp.isRefinedBy_ub_target
+  · simp only [hsrc, Interp.isRefinedBy_oom_iff] at hList
+    cases h : interpretOpList ops state' (by grind) <;> simp [h] at hList ⊢
   · simp only [hsrc, Interp.isRefinedBy_ok_target_iff] at hList
+    rcases hList with oom | hList
+    · cases h : interpretOpList ops state' (by grind) <;> simp [h] at oom ⊢
     obtain ⟨⟨s', act'⟩, htgt, hsRef, hactRef⟩ := hList
     simp only [htgt]
     /- Case analysis on the action returned by `interpretOpList`. If no action is returned at the

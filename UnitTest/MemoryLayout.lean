@@ -26,7 +26,7 @@ private def allocated (mem : MemoryState) (size : UInt64) : Option (MemoryState 
 #guard Id.run do
   let .ok (mem, _) := MemoryState.empty.alloc (2 ^ 63 - 1) | return false
   let .ok (full, _) := mem.alloc (2 ^ 63 - 0x10000 - 1) | return false
-  return (mem.alloc (2 ^ 63 - 0x10000)).isFail && (full.alloc 0).isFail
+  return (mem.alloc (2 ^ 63 - 0x10000)).isOOM && (full.alloc 0).isOOM
 
 /- Even a caller-supplied object cannot authorize a store wrapping to address
    zero. Check size and one-past-address violations independently. -/
