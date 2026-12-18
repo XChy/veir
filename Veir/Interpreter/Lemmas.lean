@@ -43,12 +43,11 @@ theorem MemoryState.alloc_valid {mem mem' : MemoryState} {size : UInt64} {p : Da
   unfold MemoryState.alloc at ok
   split at ok
   · cases ok
-  dsimp only at ok
   split at ok
+  · next base _ =>
+      cases ok
+      exact ⟨Nat.lt_of_not_ge (by assumption), Nat.lt_of_succ_le base.property.fits⟩
   · cases ok
-  cases ok
-  simp only [MemoryObject.Valid, Nat.toUInt64_eq, UInt64.toNat_ofNat']
-  omega
 
 variable {OpInfo : Type} [HasOpInfo OpInfo]
 variable {ctx ctx' : WfIRContext OpInfo}
