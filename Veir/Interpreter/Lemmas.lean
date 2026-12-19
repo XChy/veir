@@ -82,9 +82,9 @@ theorem place_preserves_access {p : Data.Pointer} {len : UInt64}
           simpa [hw, keep] using ok
       · cases ok
 
-/-- For size-checked requests the interpreter reports OOM exactly on exhaustion. -/
-theorem alloc_oom_iff (small : size.toNat < MemoryObject.sizeLimit) :
-    m.alloc size = .oom none ↔ m.OutOfMemory size := by
+/-- For size-checked requests the interpreter reports UB exactly on exhaustion. -/
+theorem alloc_ub_iff (small : size.toNat < MemoryObject.sizeLimit) :
+    m.alloc size = .ub none ↔ m.OutOfMemory size := by
   rw [← findBase?_eq_none_iff]
   unfold alloc
   rw [ite_eq_right (Nat.not_le.mpr small)]
@@ -666,7 +666,6 @@ theorem interpretOpList_cons :
     match interpretOp op state with
     | .fail o => .fail o
     | .ub o => .ub o
-    | .oom o => .oom o
     | .ok (state', none) => interpretOpList l state' (by grind)
     | .ok (state', some cf) => .ok (state', some cf) := by
   simp [interpretOpList, bind, pure]
@@ -678,7 +677,6 @@ theorem interpretOpList_append :
     | .ok (state', none) => interpretOpList l₂ state' (by grind)
     | .ok (state', some cf) => .ok (state', some cf)
     | .ub o => .ub o
-    | .oom o => .oom o
     | .fail o => .fail o := by
   induction l₁ generalizing state
   · simp
@@ -697,7 +695,6 @@ theorem interpretTerminatedOpList_cons {ctx : WfIRContext OpCode}
     match interpretOp op state with
     | .fail o => .fail o
     | .ub o => .ub o
-    | .oom o => .oom o
     | .ok (state', none) => interpretTerminatedOpList l state' (by grind)
     | .ok (state', some cf) => .ok (state', cf) := by
   simp [interpretTerminatedOpList, interpretOpList_cons, bind, pure]
@@ -709,7 +706,6 @@ theorem interpretTerminatedOpList_append :
     | .ok (state', none) => interpretTerminatedOpList l₂ state' (by grind)
     | .ok (state', some cf)=> .ok (state', cf)
     | .ub o => .ub o
-    | .oom o => .oom o
     | .fail o => .fail o := by
   simp [interpretTerminatedOpList, interpretOpList_append, bind, pure]
   grind
@@ -720,7 +716,6 @@ theorem interpretOpChain_of_next!_eq_some {state' : InterpreterState ctx}
     match interpretOp op state' (by grind) with
     | .fail o => .fail o
     | .ub o => .ub o
-    | .oom o => .oom o
     | .ok (state'', none) => interpretOpChain op' state'' (by grind)
     | .ok (state'', some cf) => .ok (state'', cf) := by
   rw [interpretOpChain]
@@ -733,7 +728,6 @@ theorem interpretOpChain_of_next!_eq_none {state' : InterpreterState ctx}
     match interpretOp op state' (by grind) with
     | .fail o => .fail o
     | .ub o => .ub o
-    | .oom o => .oom o
     | .ok (_, none) => .fail none
     | .ok (state'', some cf) => .ok (state'', cf) := by
   rw [interpretOpChain]

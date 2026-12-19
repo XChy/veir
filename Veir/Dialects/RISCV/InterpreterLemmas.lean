@@ -3,7 +3,6 @@ module
 public import Veir.Dialects.RISCV.Interpreter
 import all Veir.Dialects.RISCV.Interpreter
 import all Veir.Data.LLVM.Byte.Basic
-import all Veir.Interpreter.Memory
 
 public section
 
@@ -22,7 +21,7 @@ def LoadsBits (mem : MemoryState) (p : Data.Pointer) (n : Nat) (x : BitVec (8 * 
 /-- A RISC-V load CTree that succeeds returns the bits it read, extended to a register, and leaves
 memory unchanged. -/
 theorem riscvLoadCTree_canInterpretTo_ok {EIn : Type} {E : EIn → Type}
-    [ErrorE -< E] [UBE -< E] [OOME -< E] {imm12 : BitVec 12} {addr : Data.RISCV.Reg}
+    [ErrorE -< E] [UBE -< E] {imm12 : BitVec 12} {addr : Data.RISCV.Reg}
     {mem mem' : MemoryState} {n : Nat} {ext : LoadExtension} {v : RuntimeValue} :
     PureOrErr.CanInterpretTo (E := E) (riscvLoadCTree imm12 #[.reg addr] mem n ext)
         (.ok (#[v], mem', none)) ↔
@@ -42,7 +41,7 @@ theorem riscvLoadCTree_canInterpretTo_ok {EIn : Type} {E : EIn → Type}
 quantifies over together with the input and output memories: the result is substituted by the
 extended loaded bits and the output memory by the input memory. -/
 theorem forall_riscvLoadCTree_canInterpretTo_ok {EIn : Type}
-    {E : EIn → Type} [ErrorE -< E] [UBE -< E] [OOME -< E] {imm12 : BitVec 12} {addr : Data.RISCV.Reg}
+    {E : EIn → Type} [ErrorE -< E] [UBE -< E] {imm12 : BitVec 12} {addr : Data.RISCV.Reg}
     {n : Nat} {ext : LoadExtension} {P : RuntimeValue → MemoryState → MemoryState → Prop} :
     (∀ v mem mem', PureOrErr.CanInterpretTo (E := E) (riscvLoadCTree imm12 #[.reg addr] mem n ext)
         (.ok (#[v], mem', none)) → P v mem mem') ↔
@@ -61,7 +60,7 @@ The statement is the normal form that `Veir.Sim.bind_monadLift_left_iff` and
 `Veir.Sim.monadLift_right_iff` give for the simulation of the two lifted stores: a match on the
 root store, whose success case matches on the created store. It is polymorphic in the result type
 `β`, so that its matchers have the same shape as the matchers of those lemmas and unify with them. -/
-theorem store_pure_store {β : Type} {P : β → β → Prop} {Qub Qfail Qoom : β → Prop} {exhausted : Prop}
+theorem store_pure_store {β : Type} {P : β → β → Prop} {Qub Qfail : β → Prop}
     (f : MemoryState → β) (hP : ∀ mem, P (f mem) (f mem))
     (mem : MemoryState) (p : Data.Pointer) (source target poison : ByteArray)
     (hsource : poison.size = source.size) (htarget : poison.size = target.size)
@@ -71,16 +70,10 @@ theorem store_pure_store {β : Type} {P : β → β → Prop} {Qub Qfail Qoom : 
       match (mem.store p target poison htarget >>= fun mem => Interp.ok (f mem)) with
       | .ok value' => P value value'
       | .ub _ => Qub value
-      | .oom _ => Qoom value
       | .fail _ => Qfail value
     | .ub _ => True
-    | .oom _ => exhausted
     | .fail _ => True := by
   subst hbytes
-  cases hs : mem.store p source poison hsource <;> simp [hP, Bind.bind]
-  unfold MemoryState.store at hs
-  simp only [Std.Legacy.Range.forIn'_eq_forIn'_range', List.forIn'_pure_yield_eq_foldl] at hs
-  simp only [Interp.pure_eq, Interp.bind_ok, MemoryState.checkAccess] at hs
-  grind
+  cases mem.store p source poison hsource <;> simp [hP, Bind.bind]
 
 end Veir

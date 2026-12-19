@@ -1,6 +1,5 @@
 import Veir.Dialects.LLVM.Interpreter
 import Veir.Interpreter.CTreeRunner
-import Veir.Interpreter.Refinement.Lemmas
 
 open Veir CTree
 
@@ -47,10 +46,10 @@ private def top : UInt64 := 0xfffffffffffffff0
 #guard Id.run do
   let large : BitVec 64 := 2 ^ 60 - 1
   let .ok _ := (pair 1 large).run | return false
-  return ((pair 1 large).run (startAt (2 ^ 63))).isOOM
+  return ((pair 1 large).run (startAt (2 ^ 63))).isUB
 
 /- Both requests fit the size limit, but no layout can fit both objects. -/
-#guard (pair (2 ^ 60 - 1) (2 ^ 60 - 1)).run.isOOM
+#guard (pair (2 ^ 60 - 1) (2 ^ 60 - 1)).run.isUB
 
 /- A missing count remains an interpreter error. -/
 #guard Id.run do
@@ -83,48 +82,5 @@ example : ¬ gap.CanPlace 0x10000 8 := by decide
   let choice : AllocC ⟨m, 8⟩ := defaultChoice (.inr ⟨m, 8⟩)
   let some base := choice.val | return false
   return q.address == 0x10010 && q.object == some 3 && base.val == q.address && restored == p
-
-/- A source that can either return 0 or exhaust memory cannot justify returning 42. -/
-example (source : Interp Nat) (h : source = .ok 0 ∨ source = .oom none) :
-    ¬ Interp.isRefinedBy Eq source (.ok 42) := by
-  rcases h with rfl | rfl <;> simp [Interp.isRefinedBy]
-
-example (source : FunctionTree Nat) : FunctionTree.sim Eq oom source :=
-  FunctionTree.sim_oom_target _ _
-
-example : ¬ FunctionTree.sim Eq (pure 42 : FunctionTree Nat) oom :=
-  FunctionTree.not_sim_return_oom _ _
-
-example : ¬ HasUB.isUB OOMEIn.mk := id
-
-#guard (Tree.run ((Veir.oom : Tree Nat) >>= fun _ => pure (42 : Nat))).isOOM
-#guard (Tree.run (Veir.ub : Tree Nat)).isUB
-#guard (Tree.run (Veir.fail : Tree Nat)).isFail
-
-/- Every allocation branch must fail to justify the wrong return, including OOM. -/
-example (i : AllocCIn) (k : AllocC i → FunctionTree Nat)
-    (branches : ∀ x, k x = oom ∨ k x = pure 0) :
-    ¬ FunctionTree.sim Eq (pure 42) (CTree.tau (.inr i) k) := by
-  unfold FunctionTree.sim
-  rw [FunctionTree.cutOOM.eq_1, FunctionTree.cutOOM.eq_1 (t := CTree.tau _ _)]
-  simp only [CTree.tau_def, CTree.unfold_tauG, CTree.unfold_pure, CTree.ret_pure,
-    Sim.pure_tau, not_exists]
-  intro x
-  rcases branches x with h | h
-  · rw [h]
-    have stop := FunctionTree.not_sim_return_oom Eq (42 : Nat)
-    unfold FunctionTree.sim at stop
-    rw [FunctionTree.cutOOM.eq_1] at stop
-    simpa [CTree.ret_pure] using stop
-  · rw [h, FunctionTree.cutOOM.eq_1]
-    simp [CTree.ret_pure]
-
-/- Calls before the cut remain visible. -/
-example (call : CallEIn) (k : CallE call → FunctionTree Nat) :
-    FunctionTree.cutOOM (CTree.vis (.inl call) k) =
-      CTree.vis (E := CallE ⊕ₑ (ErrorE ⊕ₑ (UBE ⊕ₑ OOME))) (.inl call)
-        (fun (x : CallE call) => FunctionTree.cutOOM (k x)) := by
-  rw [FunctionTree.cutOOM.eq_1]
-  simp
 
 end AllocaChoiceTest

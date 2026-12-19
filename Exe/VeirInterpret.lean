@@ -65,9 +65,6 @@ def resolveEntryPoint (ctx : IRContext OpCode) (moduleOp : OperationPtr) :
 /-- The value of an interpretation that must succeed before `main` can run. -/
 private def expectOk (what : String) : Interp α → IO α
   | .ok a => pure a
-  | .oom _ => do
-    IO.println "Out of memory"
-    IO.Process.exit 0
   | .ub _ => do
     IO.println "Undefined behavior"
     IO.Process.exit 0
@@ -205,10 +202,6 @@ def main (args : List String) : IO Unit := do
     let result := result.map (·.2)
     match result with
     | .ok results => IO.println s!"Program output: {results}"
-    | .oom op? =>
-      IO.println "Out of memory"
-      if let some op := op? then
-        IO.println (source.formatAt op "note" "allocation exhausted memory here")
     | .ub op? =>
       IO.println "Undefined behavior"
       if let some op := op? then

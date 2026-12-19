@@ -23,7 +23,7 @@ namespace Veir
 
 @[single_eq]
 def GMIR.interpretOpCTree {EIn : Type} {E : EIn → Type}
-    [ErrorE -< E] [UBE -< E] [OOME -< E] (opType : Veir.GMIR) (properties : propertiesOf opType)
+    [ErrorE -< E] [UBE -< E] (opType : Veir.GMIR) (properties : propertiesOf opType)
     (resultTypes : Array TypeAttr) (operands : Array RuntimeValue) (blockOperands : Array BlockPtr)
     (mem : MemoryState)
     : CTree E ChoiceC (((Array RuntimeValue) × MemoryState × Option ControlFlowAction)) :=

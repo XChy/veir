@@ -12,4 +12,4 @@
   }) : () -> ()
 }) : () -> ()
 
-// CHECK: Out of memory
+// CHECK: Undefined behavior

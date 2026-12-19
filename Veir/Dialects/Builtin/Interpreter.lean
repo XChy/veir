@@ -39,7 +39,7 @@ def Builtin.byteToRegCTree {EIn : Type} {E : EIn → Type} {width : Nat}
 
 /-- Interpret an unrealized conversion cast using CTrees. -/
 def Builtin.interpretUnrealizedConversionCastCTree {EIn : Type} {E : EIn → Type}
-    [ErrorE -< E] [UBE -< E] [OOME -< E]
+    [ErrorE -< E] [UBE -< E]
     (resultTypes : Array TypeAttr) (operands : Array RuntimeValue)
     (mem : MemoryState)
     : CTree E ChoiceC (Array RuntimeValue × MemoryState × Option ControlFlowAction) := do
@@ -72,7 +72,7 @@ def Builtin.interpretUnrealizedConversionCastCTree {EIn : Type} {E : EIn → Typ
 /-- Interpret a builtin operation using CTrees. -/
 @[single_eq]
 def Builtin.interpretOpCTree {EIn : Type} {E : EIn → Type}
-    [ErrorE -< E] [UBE -< E] [OOME -< E] (opType : Veir.Builtin) (properties : propertiesOf opType)
+    [ErrorE -< E] [UBE -< E] (opType : Veir.Builtin) (properties : propertiesOf opType)
     (resultTypes : Array TypeAttr) (operands : Array RuntimeValue) (_blockOperands : Array BlockPtr)
     (mem : MemoryState)
     : CTree E ChoiceC (Array RuntimeValue × MemoryState × Option ControlFlowAction) :=

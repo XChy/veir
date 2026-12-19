@@ -26,7 +26,7 @@ Fallback to the `Interp` based interpreter for operations that do not rely on no
 -/
 @[single_eq]
 def Llvm.interpretOpCTree {EIn : Type} {E : EIn → Type}
-    [CallE -< E] [ErrorE -< E] [UBE -< E] [OOME -< E] (opType : Veir.Llvm) (properties : propertiesOf opType)
+    [CallE -< E] [ErrorE -< E] [UBE -< E] (opType : Veir.Llvm) (properties : propertiesOf opType)
     (resultTypes : Array TypeAttr) (operands : Array RuntimeValue) (blockOperands : Array BlockPtr)
     (mem : MemoryState) (layout : DataLayout := .riscv64)
     : CTree E ChoiceC (((Array RuntimeValue) × MemoryState × Option ControlFlowAction)) :=
@@ -58,7 +58,7 @@ def Llvm.interpretOpCTree {EIn : Type} {E : EIn → Type}
     let size ← monadLift (memorySize (size * count.toNat))
     /- Any legal placement may be chosen; `none` means out of memory, as in `MemoryState.alloc`. -/
     let choice : AllocC ⟨mem, size⟩ ← CTree.choose (AllocCIn.mk mem size)
-    let some ⟨base, _⟩ := choice.1 | oom
+    let some ⟨base, _⟩ := choice.1 | ub
     let (mem, addr) := mem.place base size
     return (#[.addr (.val addr)], mem, none)
   | other =>

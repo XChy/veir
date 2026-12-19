@@ -18,7 +18,7 @@ def defaultChoice : ∀ c, ChoiceC c
   | .inr ⟨mem, size⟩ => ⟨mem.findBase? size, MemoryState.findBase?_eq_none_iff.mp⟩
 
 /--
-Run a tree with the `UBE`, `OOME` and `ErrorE` effects and the `ChoiceC` choices. The choices are
+Run a tree with the `UBE` and `ErrorE` effects and the `ChoiceC` choices. The choices are
 resolved by the `choiceHandler` argument.
 
 TODO: Support LLUBI's '-undef-behavior=mode'. We currently choose 'zero' as the default instead of
@@ -31,7 +31,6 @@ partial def Tree.run {R : Type} (t : Tree R)
   | .tau (.inl .c1) k => run (k PUnit.unit) choiceHandler
   | .tau (.inr c) k => run (k (choiceHandler c)) choiceHandler
   | .vis (.inl _) _ => .fail none
-  | .vis (.inr (.inl _)) _ => .ub none
-  | .vis (.inr (.inr _)) _ => .oom none
+  | .vis (.inr _) _ => .ub none
 
 end Veir

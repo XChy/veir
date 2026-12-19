@@ -52,7 +52,7 @@ private def foldByEvaluation (opType : OpCode) (properties : propertiesOf opType
     : Option (Array FoldDecision) := do
   let values ← constOperands.mapM id
   match foldEvaluate opType properties resultTypes values with
-  | .fail _ | .oom _ => none
+  | .fail _ => none
   | .ok results => return results.map .useConstant
   | .ub _ => allResultsPoison resultTypes
 

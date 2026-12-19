@@ -320,12 +320,12 @@ def allocBump (mem : MemoryState) (size : UInt64) : Interp (MemoryState × Point
   | some base => return mem.place base.1 size
   | none => Interp.fail none
 
-/-- Deterministic LLVM allocation. Exhaustion of all legal placements is OOM. -/
+/-- Deterministic LLVM allocation. Exhaustion of all legal placements is UB. -/
 def alloc (mem : MemoryState) (size : UInt64) : Interp (MemoryState × Pointer) :=
   if size.toNat ≥ MemoryObject.sizeLimit then Interp.ub none else
   match mem.findBase? size with
   | some base => return mem.place base.1 size
-  | none => Interp.oom none
+  | none => Interp.ub none
 
 end MemoryState
 

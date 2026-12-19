@@ -4,7 +4,6 @@ public import Veir.Interpreter.Basic
 public import Veir.Interpreter.CTreeInterpreter
 public import Veir.Dominance
 public import CTree.Sim
-import all Veir.Interpreter.CTree
 
 
 public section
@@ -182,53 +181,12 @@ def OperationPtr.isModuleRefinedBy (mod₁ : OperationPtr) (ctx₁ : WfIRContext
         func₂.IsTopLevelFuncWithName mod₂ ctx₂.raw name ∧
           func₁.isRefinedByAsFunction ctx₁ func₂ ctx₂ func₁In func₂In
 
-namespace FunctionTree
-open _root_.CTree
-
-/-- Only for simulation, turn OOM into a cut at the current trace prefix.
-`Sim.tau_l` quantifies universally over its empty continuation. Ordinary source
-choices remain existential, so cutting the source cannot justify a target return.
-The interpreter and runner still expose OOM as a distinct visible event. -/
-def cutOOM (t : FunctionTree α) :
-    CTree (CallE ⊕ₑ (ErrorE ⊕ₑ (UBE ⊕ₑ OOME))) (ChoiceC ⊕ₑ OOME) α :=
-  match t.unfold with
-  | .ret r => .ret r
-  | .tau (.inl i) k => .tauG (.inl i) fun x => cutOOM (k x)
-  | .tau (.inr i) k => .tauG (.inr (.inl i)) fun x => cutOOM (k x)
-  | .vis (.inr (.inr (.inr e))) _ => .tauG (.inr (.inr e)) fun x => nomatch x
-  | .vis e k => .vis e fun x => cutOOM (k x)
-partial_fixpoint
-
-/-- Compare only matching prefixes up to target exhaustion. -/
-def sim (rel : α → β → Prop) (target : FunctionTree α) (source : FunctionTree β) : Prop :=
-  Sim rel (cutOOM target) (cutOOM source)
-
-theorem sim_oom_target (rel : α → β → Prop) (source : FunctionTree β) :
-    sim rel oom source := by
-  unfold sim
-  rw [cutOOM.eq_1]
-  simp [oom, CTree.trigger_def, Bind.bind, CTree.CTree.bind_vis]
-  intro x
-  exact nomatch x
-
-theorem not_sim_return_oom (rel : α → β → Prop) (a : α) :
-    ¬ sim rel (pure a) oom := by
-  unfold sim
-  rw [cutOOM.eq_1, cutOOM.eq_1 (t := (oom : FunctionTree β))]
-  simp [oom, CTree.trigger_def, Bind.bind, CTree.CTree.bind_vis,
-    CTree.ret_pure]
-  intro x
-  exact nomatch x
-
-end FunctionTree
-
 /--
 The function-like operation `op₁` (in `ctx₁`) is *refined by* `op₂` (in `ctx₂`) using the CTree
 interpreter. This does not hold if either operation is not function-like.
 
 For refining arguments and any initial memory, every target behavior must be simulated by a
-source behavior, with returned values refining pointwise up to target OOM.
-`FunctionTree.sim` takes the target tree first
+source behavior, with returned values refining pointwise. `CTree.Sim` takes the target tree first
 and the source tree second, so its return relation also reverses the arguments. Only the returned
 values are compared, not the final memory. Calls stay `CallE` effects, so both functions must make
 the same calls.
@@ -242,7 +200,7 @@ def OperationPtr.isRefinedByAsFunctionCTree (op₁ : OperationPtr) (ctx₁ : WfI
   | some _, some _ =>
     ∀ (valuesSource valuesTarget : Array RuntimeValue) (mem : MemoryState),
       valuesSource ⊒ valuesTarget →
-      FunctionTree.sim (fun target source => RuntimeValue.arrayIsRefinedBy source.2 target.2)
+      CTree.Sim (fun target source => RuntimeValue.arrayIsRefinedBy source.2 target.2)
         (CTree.interpretFunction @CTree.interpretOp' op₂ valuesTarget mem op₂In)
         (CTree.interpretFunction @CTree.interpretOp' op₁ valuesSource mem op₁In)
   | _, _ => False
