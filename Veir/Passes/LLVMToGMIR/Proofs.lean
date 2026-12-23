@@ -103,7 +103,7 @@ register_sym_simp toGMIRSym where
   post := ground >> rewrite [
     TypeAttr.of_typeAttr, OperationResult.isRefinedBy, CTree.interpretOp', GMIR.interpretOpCTree,
     GMIR.interpretOp', Interp.pure_eq, Llvm.interpretOpCTree, Llvm.interpretOp',
-    Sim.monadLift_right_iff, Sim.bind_monadLift_left_iff, Subeffect.mapEff_eq_inr, HasUB.isUB_inr,
+    Llvm.intBinop, Sim.monadLift_right_iff, Sim.bind_monadLift_left_iff, Subeffect.mapEff_eq_inr, HasUB.isUB_inr,
     HasUB.isUB_ube, sim_ub, Subeffect.mapEff_eq_inl, HasUB.isUB_inl, ErrorEIn.isUB, sim_fail,
     forall_eq, LLT.forall_isSome_ofType?_iff, RuntimeValue.Conforms.integerType, exists_imp,
     forall_eq_apply_imp_iff, RuntimeValue.Conforms.llvmPointerType,

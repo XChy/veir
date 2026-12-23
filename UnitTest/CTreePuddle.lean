@@ -32,7 +32,7 @@ example (swap : Bool) : CTree.Pattern.Valid (recreateXor swap) := by
   simpPuddleValid (split := [swap])
   -- The semantic goal still has the original choice.
   cases swap <;> simp [puddle, OperationResult.isRefinedBy, Veir.CTree.interpretOp',
-    Llvm.interpretOpCTree, Llvm.interpretOp']
+    Llvm.interpretOpCTree, Llvm.interpretOp', Llvm.intBinop]
 
 /-- Recreating a nondeterministic operation must allow the source choice to depend on the target. -/
 private def recreateFreeze : Pattern OpCode :=

@@ -60,12 +60,18 @@ private partial def integerArrayShape? : Attribute → Option (List Nat × Nat)
     return (t.size :: dims, width)
   | _ => none
 
-/-- Read integer lists, splats, or raw data for an LLVM array, checking its shape and width.
+/-- Read integer lists, splats, or raw data for an LLVM array or fixed integer vector.
     The returned integers retain their signed or unsigned spelling; callers that materialize
     integer attributes should normalize them with `IntegerAttr.ofInt`. -/
 public def DenseElementsAttr.parseIntegerArray? (attr : DenseElementsAttr) (type : Attribute) :
     Option (Array Int) := do
-  let (dims, width) ← integerArrayShape? type
+  let (dims, width) ← match type with
+    | .vectorType v => do
+      guard (!v.isScalable && v.shape.size == 1)
+      let .integerType t := v.elementType | none
+      guard (t.bitwidth > 0)
+      pure (v.shape.toList, t.bitwidth)
+    | _ => integerArrayShape? type
   guard (!dims.isEmpty)
   let shape := String.intercalate "x" (dims.map toString ++ [s!"i{width}"])
   let attrType := String.ofList (attr.type.toList.filter (!·.isWhitespace))

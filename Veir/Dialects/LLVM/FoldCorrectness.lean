@@ -5,6 +5,7 @@ import Veir.Interpreter.Refinement.Lemmas
 import Veir.Data.LLVM.Int.Lemmas
 
 import all Veir.GlobalOpInfo
+import all Veir.Verifier
 import all Veir.Dialects.LLVM.OpInfo
 
 /-!
@@ -31,14 +32,23 @@ variable {ctx : WfIRContext OpCode} {op : OperationPtr}
 /-- Verified LLVM add-zero is correct for every choice of overflow flags. -/
 theorem Llvm.tryFold_add_correct (opType : op.getOpType! ctx.raw = .llvm .add) :
     FoldTable.CorrectAt ctx op := .of_verified fun _ verified => by
-  obtain ⟨type, hOperands, hResults⟩ := (verified.llvm_add opType).types
+  rcases verified.llvm_add opType with scalar | ⟨v, _, _, _, _, _, _, hResult⟩
+  case inr =>
+    apply FoldTable.CorrectAt.of_tryFold_none
+    intro known
+    rw [opType]
+    simp only [HasOpInfo.tryFold, OpCode.tryFold, Llvm.tryFold, hResult]
+    split
+    · split <;> rfl
+    · rfl
+  obtain ⟨type, hOperands, hResults⟩ := scalar.types
   apply FoldTable.correctAt_int_rhs hOperands (fun width => .val (0#width))
     (decisions := #[.useOperand 0])
     (fun _ _ h => llvm_add_lookup (opType ▸ h))
   · grind [FoldDecision.HasType]
   · simp only [OperationPtr.interpret]
     rw [opType]
-    simp [FoldDecision.resolveAll, FoldDecision.resolve, Veir.interpretOp', Llvm.interpretOp',
+    simp [FoldDecision.resolveAll, FoldDecision.resolve, Veir.interpretOp', Llvm.interpretOp', Llvm.intBinop,
       LLVM.Int.cast_self, LLVM.Int.add_zero, Interp.isRefinedBy]
 
 /-- Every `llvm` fold table entry is correct. The case analysis is exhaustive:
