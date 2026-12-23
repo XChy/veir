@@ -871,6 +871,21 @@ def TypeAttr.verifyLLVMVectorType (ty : TypeAttr) (errMsg : String) :
 def VectorType.i1Mask (v : VectorType) : VectorType :=
   { v with elementType := .integerType (IntegerType.signless 1) }
 
+def OperationPtr.verifyLLVMVectorCast {OpInfo : Type} [IsOpCode OpInfo]
+    (op : OperationPtr) (ctx : WfIRContext OpInfo) (opIn : op.InBounds ctx.raw)
+    (result : VectorType) (truncating : Bool) : Except String PUnit := do
+  op.verifyPlainOpCounts ctx opIn 1 1
+  let ty := (op.getOperand! ctx.raw 0).getType! ctx.raw
+  let v ← ty.verifyLLVMVectorType "Expected an integer vector operand"
+  let some (src, n) := RuntimeValue.vectorLanes? v 1 | throw "Expected an integer vector operand"
+  let some (dst, m) := RuntimeValue.vectorLanes? result 1 | throw "Expected an integer vector result"
+  if n ≠ m ∨ v.isScalable ≠ result.isScalable then throw "Expected matching vector shapes"
+  if n = 0 ∨ src = 0 ∨ dst = 0 then throw "Expected nonzero vector length and integer widths"
+  if truncating then
+    if dst ≥ src then throw "Expected a smaller result element width"
+  else
+    if dst ≤ src then throw "Expected a larger result element width"
+
 def OperationPtr.verifyLLVMVectorICmp {OpInfo : Type} [IsOpCode OpInfo]
     (op : OperationPtr) (ctx : WfIRContext OpInfo) (opIn : op.InBounds ctx.raw)
     (result : VectorType) : Except String PUnit := do
@@ -1275,12 +1290,14 @@ def Llvm.verifyLocalInvariants {OpInfo : Type} [IsOpCode OpInfo]
     else op.verifySelectTypes ctx opIn
   | .trunc => do
     op.checkIsNonNullIntegerType ctx opIn
-    op.verifyTruncTypes ctx opIn true
-    pure ()
+    if let [⟨.vectorType v, _⟩] := (op.getResultTypes! ctx.raw).toList then
+      op.verifyLLVMVectorCast ctx opIn v true
+    else op.verifyTruncTypes ctx opIn true
   | .sext | .zext => do
     op.checkIsNonNullIntegerType ctx opIn
-    op.verifyIntegerExtTypes ctx opIn
-    pure ()
+    if let [⟨.vectorType v, _⟩] := (op.getResultTypes! ctx.raw).toList then
+      op.verifyLLVMVectorCast ctx opIn v false
+    else op.verifyIntegerExtTypes ctx opIn
   | .return => do
     op.checkIsNonNullIntegerType ctx opIn
     op.verifyTerminatorCounts ctx opIn 0
@@ -1702,6 +1719,14 @@ def Llvm.intBinop (operands : Array RuntimeValue) (mem : MemoryState)
     return (#[.vec w lanes], mem, none)
   | _ => none
 
+/-- Check the result shape before mapping a width-changing cast over the lanes. -/
+@[expose]
+def Llvm.vectorCastWidth? (types : Array TypeAttr) (lanes : Nat) : Option Nat := do
+  let [⟨.vectorType v, _⟩] := types.toList | none
+  let .integerType ty := v.elementType | none
+  guard (ty.bitwidth != 0 && RuntimeValue.vecConforms ty.bitwidth lanes v)
+  return ty.bitwidth
+
 @[expose, single_eq]
 def Llvm.interpretOp' (opType : Veir.Llvm) (properties : propertiesOf opType)
     (resultTypes : Array TypeAttr) (operands : Array RuntimeValue) (blockOperands : Array BlockPtr)
@@ -1906,6 +1931,11 @@ def Llvm.interpretOp' (opType : Veir.Llvm) (properties : propertiesOf opType)
         let .integerType resBw := resType.val | none
         if h: resBw.bitwidth >= w then none else
         return (#[.int resBw.bitwidth (LLVM.Int.trunc val resBw.bitwidth properties.nsw properties.nuw (by omega))], mem, none)
+    | .vec w xs =>
+        let some dst := vectorCastWidth? resultTypes xs.size | none
+        if h : dst ≥ w then none else
+        let ys := xs.map fun x => x.trunc dst properties.nsw properties.nuw (by omega)
+        return (#[.vec dst ys], mem, none)
     | .byte w val tags =>
         let .byteType resBw := resType.val | none
         if h: resBw.bitwidth >= w then none else
@@ -1913,12 +1943,22 @@ def Llvm.interpretOp' (opType : Veir.Llvm) (properties : propertiesOf opType)
         return (#[.byte resBw.bitwidth (LLVM.Byte.trunc val resBw.bitwidth) tags], mem, none)
     | _ => none
   | .zext => do
+    if let [.vec w xs] := operands.toList then
+      let some dst := vectorCastWidth? resultTypes xs.size | none
+      if h : dst ≤ w then none else
+      let ys := xs.map fun x => x.zext dst properties.nneg (by omega)
+      return (#[.vec dst ys], mem, none)
     let [.int w val] := operands.toList | none
     let some resType := resultTypes[0]? | none
     let .integerType resBw := resType.val | none
     if h: resBw.bitwidth <= w then none else
     return (#[.int resBw.bitwidth (LLVM.Int.zext val resBw.bitwidth properties.nneg (by omega))], mem, none)
   | .sext => do
+    if let [.vec w xs] := operands.toList then
+      let some dst := vectorCastWidth? resultTypes xs.size | none
+      if h : dst ≤ w then none else
+      let ys := xs.map fun x => x.sext dst (by omega)
+      return (#[.vec dst ys], mem, none)
     let [.int w val] := operands.toList | none
     let some resType := resultTypes[0]? | none
     let .integerType resBw := resType.val | none
@@ -2099,6 +2139,7 @@ def Llvm.interpretOp' (opType : Veir.Llvm) (properties : propertiesOf opType)
     match val with
     | .int w val =>
         return (#[.int w val.freeze], mem, none)
+    | .vec w xs => return (#[.vec w (xs.map (·.freeze))], mem, none)
     | .byte w val tags =>
         return (#[.byte w val.freeze tags], mem, none)
     | .addr .poison => return (#[.addr LLVM.Ptr.null], mem, none)

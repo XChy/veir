@@ -1041,47 +1041,37 @@ theorem OperationPtr.Verified.llvm_intr__fshr {op : OperationPtr} {opInBounds}
     op.IsVerifiedIntegerTernop ctx := OperationPtr.Verified.integerTernop opVerify <| by
   simp [← getOpType!_eq_getOpType, opType]
 
-/--
-  Reduce a verified integer extension operation to a successful `verifyIntegerExtTypes` check.
-  `armReduces` says the operation's local-invariant check is exactly the `verifyIntegerExtTypes`
-  arm; it is discharged per operation by unfolding the dispatcher at the concrete opcode.
--/
-private theorem OperationPtr.verifyIntegerExtTypes_ok_of_Verified {op : OperationPtr} {opInBounds}
+private theorem OperationPtr.Verified.llvmIntegerExt {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds)
-    (armReduces : op.verifyLocalInvariants ctx opInBounds
-      = (op.checkIsNonNullIntegerType ctx opInBounds >>= fun _ =>
-          op.verifyIntegerExtTypes ctx opInBounds >>= fun _ => pure ())) :
-    op.verifyIntegerExtTypes ctx opInBounds = .ok () := by
-  rw [Verified, armReduces] at opVerify
-  replace opVerify := Except.ok_of_bind_ok opVerify
-  cases hb : op.verifyIntegerExtTypes ctx opInBounds with
-  | ok u => rfl
-  | error e => rw [hb] at opVerify; simp [bind, Except.bind] at opVerify
-
-/--
-  Every integer extension operation's `Verified.*` lemma reduces to this: given a verified
-  operation whose local-invariant check is the `verifyIntegerExtTypes` arm, it satisfies
-  `IsVerifiedIntegerExtop`.
--/
-private theorem OperationPtr.Verified.integerExtop {op : OperationPtr} {opInBounds}
-    (opVerify : op.Verified ctx opInBounds)
-    (armReduces : op.verifyLocalInvariants ctx opInBounds
-      = (op.checkIsNonNullIntegerType ctx opInBounds >>= fun _ =>
-          op.verifyIntegerExtTypes ctx opInBounds >>= fun _ => pure ())) :
-    op.IsVerifiedIntegerExtop ctx :=
-  op.verifyIntegerExtTypes_eq_ok <| op.verifyIntegerExtTypes_ok_of_Verified opVerify armReduces
+    (opType : op.getOpType! ctx.raw = .llvm .sext ∨ op.getOpType! ctx.raw = .llvm .zext) :
+    op.IsVerifiedIntegerExtop ctx ∨
+      ∃ v : VectorType, (op.getResultTypes! ctx.raw).toList = [.of VectorType v] ∧
+        op.verifyLLVMVectorCast ctx opInBounds v false = .ok () := by
+  rcases opType with h | h <;>
+    simp only [OperationPtr.Verified, OperationPtr.verifyLocalInvariants,
+      HasOpInfo.verifyLocalInvariants, OpCode.verifyLocalInvariants,
+      ← OperationPtr.getOpType!_eq_getOpType, h, Llvm.verifyLocalInvariants] at opVerify
+  all_goals
+    replace opVerify := Except.ok_of_bind_ok opVerify
+    split at opVerify
+    · next v _ h => exact Or.inr ⟨v, h, opVerify⟩
+    · exact Or.inl (op.verifyIntegerExtTypes_eq_ok opVerify)
 
 /-- Structural facts from the verifier for a verified `llvm.sext`. -/
 theorem OperationPtr.Verified.llvm_sext {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .sext) :
-    op.IsVerifiedIntegerExtop ctx := OperationPtr.Verified.integerExtop opVerify <| by
-  simp [← getOpType!_eq_getOpType, opType]
+    op.IsVerifiedIntegerExtop ctx ∨
+      ∃ v : VectorType, (op.getResultTypes! ctx.raw).toList = [.of VectorType v] ∧
+        op.verifyLLVMVectorCast ctx opInBounds v false = .ok () :=
+  opVerify.llvmIntegerExt (Or.inl opType)
 
 /-- Structural facts from the verifier for a verified `llvm.zext`. -/
 theorem OperationPtr.Verified.llvm_zext {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .zext) :
-    op.IsVerifiedIntegerExtop ctx := OperationPtr.Verified.integerExtop opVerify <| by
-  simp [← getOpType!_eq_getOpType, opType]
+    op.IsVerifiedIntegerExtop ctx ∨
+      ∃ v : VectorType, (op.getResultTypes! ctx.raw).toList = [.of VectorType v] ∧
+        op.verifyLLVMVectorCast ctx opInBounds v false = .ok () :=
+  opVerify.llvmIntegerExt (Or.inr opType)
 
 theorem OperationPtr.Verified.llvm_add {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .add) :

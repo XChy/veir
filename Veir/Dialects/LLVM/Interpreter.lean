@@ -40,6 +40,12 @@ def Llvm.interpretOpCTree {EIn : Type} {E : EIn → Type}
         else
           let (bv : FreezeC (.mk w)) ← CTree.choose (FreezeCIn.mk w)
           return (#[.int w (LLVM.Int.val bv)], mem, none)
+    | .vec w xs =>
+        let ys ← xs.mapM fun x => do
+          if let .val _ := x then return x
+          let bv : FreezeC (.mk w) ← CTree.choose (FreezeCIn.mk w)
+          return LLVM.Int.val bv
+        return (#[.vec w ys], mem, none)
     | .byte w val tags =>
         let bv : FreezeC (.mk w) ← CTree.choose (FreezeCIn.mk w)
         return (#[.byte w (.fromBitVec (val.fillPoison bv)) tags], mem, none)

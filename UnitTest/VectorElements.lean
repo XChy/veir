@@ -1,4 +1,5 @@
 import Veir.Dialects.LLVM.Interpreter
+import Veir.Interpreter.CTreeRunner
 
 open Veir Veir.Data
 
@@ -63,5 +64,45 @@ private def choose (c : RuntimeValue) := run .select () #[c, v, u] (vector 3)
 #guard (choose (.vec 1 #[.val 1])).isFail
 #guard (choose (.int 8 (.val 1))).isFail
 #guard (run .icmp ⟨.eq⟩ #[v, vec #[.val 0]] maskTy).isFail
+
+private def v3 (w : Nat) : TypeAttr :=
+  VectorType.mk #[3] (.integerType (IntegerType.signless w)) #[]
+
+-- At i4, 8 fits unsigned but not signed, and -1 fits signed but not unsigned.
+private def narrow (nsw nuw : Bool) :=
+  run .trunc ⟨nsw, nuw⟩ #[vec #[.val 8, .val 255, .poison]] (v3 4)
+
+#guard yields (narrow false false) (.vec 4 #[.val 8, .val 15, .poison])
+#guard yields (narrow true false) (.vec 4 #[.poison, .val 15, .poison])
+#guard yields (narrow false true) (.vec 4 #[.val 8, .poison, .poison])
+#guard yields (narrow true true) (.vec 4 #[.poison, .poison, .poison])
+#guard yields (run .zext ⟨false⟩ #[v] (v3 16)) (.vec 16 #[.val 7, .poison, .val 255])
+#guard yields (run .zext ⟨true⟩ #[v] (v3 16)) (.vec 16 #[.val 7, .poison, .poison])
+#guard yields (run .sext () #[v] (v3 16)) (.vec 16 #[.val 7, .poison, .val 65535])
+#guard yields (run .sext () #[.vec 1 #[.val 1, .val 0, .poison]] (v3 8))
+  (vec #[.val 255, .val 0, .poison])
+#guard (run .trunc ⟨false, false⟩ #[v] (v3 8)).isFail
+#guard (run .zext ⟨false⟩ #[v] (v3 4)).isFail
+#guard (run .sext () #[v] (VectorType.mk #[2] (.integerType (IntegerType.signless 16)) #[])).isFail
+
+private def mixed := vec #[.poison, .val 42, .poison]
+
+private def freezeTree : Tree RuntimeValue :=
+  CTree.interp_mrec (E := CallE) (fun _ => Veir.fail) do
+    let (#[r], _, _) ← Llvm.interpretOpCTree .freeze () #[v3 8] #[mixed] #[] .empty
+      | Veir.fail
+    return r
+
+-- Consume exactly one choice per poison lane, in lane order.
+private partial def resolve (t : Tree RuntimeValue) (choices : List Nat) : Interp RuntimeValue :=
+  match t.unfold, choices with
+  | .ret r, [] => .ok r
+  | .tau (.inl .c1) k, cs => resolve (k PUnit.unit) cs
+  | .tau (.inr (.inl ⟨w⟩)) k, c :: cs => resolve (k (BitVec.ofNat w c)) cs
+  | _, _ => .fail none
+
+#guard yields (run .freeze () #[mixed] (v3 8)) (vec #[.val 0, .val 42, .val 0])
+#guard yields freezeTree.run (vec #[.val 0, .val 42, .val 0])
+#guard yields (resolve freezeTree [13, 99]) (vec #[.val 13, .val 42, .val 99])
 
 end VectorElementsTest
