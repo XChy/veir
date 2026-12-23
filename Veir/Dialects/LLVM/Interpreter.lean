@@ -59,11 +59,9 @@ def Llvm.interpretOpCTree {EIn : Type} {E : EIn → Type}
   | .call => interpretCall Llvm.callInterface properties operands mem
   | .alloca => do
     let [.int _ (.val count)] := operands.toList | fail
-    /- `alloca T, N` reserves `N` strides of `T`, as in LLVM. -/
-    let some size := layout.getTypeAllocSize properties.elem_type.val | fail
-    let size ← monadLift (memorySize (size * count.toNat))
+    let (size, alignment) ← monadLift (allocaRequest layout properties count.toNat)
     /- Any legal placement may be chosen; `none` means out of memory, as in `MemoryState.alloc`. -/
-    let choice : AllocC ⟨mem, size⟩ ← CTree.choose (AllocCIn.mk mem size)
+    let choice : AllocC ⟨mem, size, alignment⟩ ← CTree.choose (AllocCIn.mk mem size alignment)
     let some ⟨base, _⟩ := choice.1 | ub
     let (mem, addr) := mem.place base size
     return (#[.addr (.val addr)], mem, none)

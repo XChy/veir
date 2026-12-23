@@ -5,7 +5,7 @@
 
 // Overwriting one byte of a stored pointer leaves bytes that no longer name
 // the object. The low byte is the one overwritten: object addresses are
-// 16-byte aligned, so forcing it to 1 moves the address off every object
+// 8-byte aligned, so forcing it to 1 moves the address off every object
 // start, and the load through the reloaded pointer is undefined behaviour.
 
 "builtin.module"() ({

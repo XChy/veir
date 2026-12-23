@@ -111,6 +111,7 @@ abbrev FreezeC (c : FreezeCIn.{u}) : Type :=
 structure AllocCIn : Type where
   mem : MemoryState
   size : UInt64
+  alignment : Nat
 
 /--
 Choice of where a new object goes (output type): any placement the memory model allows
@@ -118,18 +119,19 @@ Choice of where a new object goes (output type): any placement the memory model 
 `MemoryState.OutOfMemory`.
 -/
 abbrev AllocC (c : AllocCIn) : Type :=
-  { r : Option { base : UInt64 // c.mem.CanPlace base c.size } // r = none → c.mem.OutOfMemory c.size }
+  { r : Option { base : UInt64 // c.mem.CanPlace base c.size c.alignment } //
+    r = none → c.mem.OutOfMemory c.size c.alignment }
 
 /-- All handlers must agree on exhaustion, even if they choose different addresses. -/
 theorem AllocC.none_iff {c : AllocCIn} (choice : AllocC c) :
-    choice.val = none ↔ c.mem.OutOfMemory c.size := by
+    choice.val = none ↔ c.mem.OutOfMemory c.size c.alignment := by
   refine ⟨choice.property, fun oom => ?_⟩
   cases choice.val with
   | none => rfl
   | some b => exact (MemoryState.not_outOfMemory_of_canPlace b.property oom).elim
 
 theorem AllocC.isSome_of_canPlace {c : AllocCIn} (choice : AllocC c) {base : UInt64}
-    (h : c.mem.CanPlace base c.size) : choice.val.isSome :=
+    (h : c.mem.CanPlace base c.size c.alignment) : choice.val.isSome :=
   Option.isSome_iff_ne_none.mpr fun hn => MemoryState.not_outOfMemory_of_canPlace h (choice.property hn)
 
 /-! ## Choices of the Semantics -/

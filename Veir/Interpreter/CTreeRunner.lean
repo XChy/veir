@@ -15,7 +15,8 @@ complete allocator (`MemoryState.findBase?`), as in the `Interp` interpreter.
 -/
 def defaultChoice : ∀ c, ChoiceC c
   | .inl _ => (0 : BitVec _)
-  | .inr ⟨mem, size⟩ => ⟨mem.findBase? size, MemoryState.findBase?_eq_none_iff.mp⟩
+  | .inr ⟨mem, size, alignment⟩ =>
+    ⟨mem.findBase? size alignment, MemoryState.findBase?_eq_none_iff.mp⟩
 
 /--
 Run a tree with the `UBE` and `ErrorE` effects and the `ChoiceC` choices. The choices are

@@ -729,6 +729,18 @@ def isValidLLVMAlignment (n : Int) : Bool :=
 /-- The largest alignment LLVM accepts, its `Value::MaximumAlignment`. -/
 def maximumLLVMAlignment : Int := 2 ^ 32
 
+/-- The element stride includes ABI padding. An explicit alignment only affects the
+base address. Otherwise use the target's preferred alignment, as in LLVMToGMIR. -/
+@[expose]
+def Llvm.allocaRequest (layout : DataLayout) (props : AllocaProperties) (count : Nat) :
+    Interp (UInt64 × Nat) := do
+  let some info := layout.query props.elem_type.val | none
+  let alignment := if props.alignment.value = 0 then info.preferredAlignment
+    else props.alignment.value.toNat
+  if !isValidLLVMAlignment alignment || alignment > maximumLLVMAlignment then
+    Interp.fail none
+  return (← memorySize (info.allocSize * count), alignment)
+
 /-- Check an `llvm.return` against its enclosing `llvm.func`'s declared results. -/
 def OperationPtr.verifyLLVMFuncReturnTypes {OpInfo : Type} [IsOpCode OpInfo]
     [HasDialect OpInfo Llvm] (op : OperationPtr) (ctx : WfIRContext OpInfo)
@@ -2088,9 +2100,8 @@ def Llvm.interpretOp' (opType : Veir.Llvm) (properties : propertiesOf opType)
     /- This uses the complete deterministic allocator (`MemoryState.alloc`). The semantics,
        which allows any legal placement, is the case in `Llvm.interpretOpCTree`. -/
     let [.int _ (.val count)] := operands.toList | none
-    /- `alloca T, N` reserves `N` strides of `T`, as in LLVM. -/
-    let size ← layout.getTypeAllocSize properties.elem_type.val
-    let (mem, addr) ← mem.alloc (← memorySize (size * count.toNat))
+    let (size, alignment) ← allocaRequest layout properties count.toNat
+    let (mem, addr) ← mem.alloc size alignment
     return (#[.addr (.val addr)], mem, none)
   | .load => do
     let [.addr addr] := operands.toList | none

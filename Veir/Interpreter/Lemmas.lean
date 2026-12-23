@@ -82,25 +82,27 @@ theorem place_preserves_access {p : Data.Pointer} {len : UInt64}
           simpa [hw, keep] using ok
       · cases ok
 
+variable {alignment : Nat}
+
 /-- For size-checked requests the interpreter reports UB exactly on exhaustion. -/
 theorem alloc_ub_iff (small : size.toNat < MemoryObject.sizeLimit) :
-    m.alloc size = .ub none ↔ m.OutOfMemory size := by
+    m.alloc size alignment = .ub none ↔ m.OutOfMemory size alignment := by
   rw [← findBase?_eq_none_iff]
   unfold alloc
   rw [ite_eq_right (Nat.not_le.mpr small)]
-  cases m.findBase? size <;> simp
+  cases m.findBase? size alignment <;> simp
 
 theorem alloc_exists_iff (small : size.toNat < MemoryObject.sizeLimit) :
-    (∃ result, m.alloc size = .ok result) ↔ m.CanAllocate size := by
+    (∃ result, m.alloc size alignment = .ok result) ↔ m.CanAllocate size alignment := by
   rw [← findBase?_isSome_iff]
   unfold alloc
   rw [ite_eq_right (Nat.not_le.mpr small)]
-  cases m.findBase? size <;> simp
+  cases m.findBase? size alignment <;> simp
 
 /-- Every successful deterministic result witnesses the same placement
 specification as a successful CTree choice. -/
-theorem alloc_spec {result : MemoryState × Data.Pointer} (ok : m.alloc size = .ok result) :
-    size.toNat < MemoryObject.sizeLimit ∧ m.CanPlace result.2.address size ∧
+theorem alloc_spec {result : MemoryState × Data.Pointer} (ok : m.alloc size alignment = .ok result) :
+    size.toNat < MemoryObject.sizeLimit ∧ m.CanPlace result.2.address size alignment ∧
       result = m.place result.2.address size := by
   unfold alloc at ok
   split at ok
@@ -114,8 +116,9 @@ theorem alloc_spec {result : MemoryState × Data.Pointer} (ok : m.alloc size = .
 end MemoryState
 
 /-- A successful allocation respects both LLVM object bounds. -/
-theorem MemoryState.alloc_valid {mem mem' : MemoryState} {size : UInt64} {p : Data.Pointer}
-    (ok : mem.alloc size = .ok (mem', p)) :
+theorem MemoryState.alloc_valid {mem mem' : MemoryState} {size : UInt64}
+    {alignment : Nat} {p : Data.Pointer}
+    (ok : mem.alloc size alignment = .ok (mem', p)) :
     (MemoryObject.mk p.address size.toNat).Valid :=
   (alloc_spec ok).2.1.valid (alloc_spec ok).1
 

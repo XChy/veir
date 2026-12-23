@@ -1,6 +1,8 @@
 module
 
 public import Veir.ForLean
+public import Veir.Interfaces.DataLayoutInterfaces
+import all Veir.Interfaces.DataLayoutInterfaces
 public import Veir.IR.SymbolRef
 public import Veir.Interpreter.RuntimeValue.Basic
 public import Veir.Interpreter.Interp
@@ -79,7 +81,7 @@ instance : Inhabited MemoryState where
 def MemoryState.byte (mem : MemoryState) (addr : UInt64) : MemoryByte :=
   mem.bytes.getD addr .poisoned
 
-/-- Every object starts at a multiple of this many bytes. -/
+/-- Default for direct memory requests and non-LLVM bump allocations. -/
 def MemoryState.objectAlignment : UInt64 := 16
 
 /--
@@ -146,36 +148,39 @@ def MemoryObject.Apart (obj : MemoryObject) (base : UInt64) (size : Nat) : Prop 
 
   The semantics lets an allocation pick any of these placements.
 -/
-structure MemoryState.CanPlace (mem : MemoryState) (base size : UInt64) : Prop where
-  aligned : base.toNat % objectAlignment.toNat = 0
+structure MemoryState.CanPlace (mem : MemoryState) (base size : UInt64)
+    (alignment : Nat := objectAlignment.toNat) : Prop where
+  aligned : base.toNat % alignment = 0
   aboveArena : arenaSize.toNat ≤ base.toNat
   fits : base.toNat + size.toNat + 1 ≤ 2 ^ 64
   apart : ∀ obj ∈ mem.objects, obj.Apart base size.toNat
 
 /-- Availability in this layout, independent of any placement strategy.
 The LLVM object size limit is checked separately by `memorySize`. -/
-def MemoryState.CanAllocate (mem : MemoryState) (size : UInt64) : Prop :=
-  ∃ base, mem.CanPlace base size
+def MemoryState.CanAllocate (mem : MemoryState) (size : UInt64)
+    (alignment : Nat := objectAlignment.toNat) : Prop :=
+  ∃ base, mem.CanPlace base size alignment
 
 /-- Local exhaustion. Different earlier choices may have left a larger contiguous gap. -/
-def MemoryState.OutOfMemory (mem : MemoryState) (size : UInt64) : Prop :=
-  ¬ mem.CanAllocate size
+def MemoryState.OutOfMemory (mem : MemoryState) (size : UInt64)
+    (alignment : Nat := objectAlignment.toNat) : Prop :=
+  ¬ mem.CanAllocate size alignment
 
 namespace MemoryState
-variable {m : MemoryState} {base size : UInt64}
+variable {m : MemoryState} {base size : UInt64} {alignment : Nat}
 
-theorem canAllocate_of_canPlace (h : m.CanPlace base size) : m.CanAllocate size :=
+theorem canAllocate_of_canPlace (h : m.CanPlace base size alignment) : m.CanAllocate size alignment :=
   ⟨base, h⟩
 
-theorem not_outOfMemory_of_canPlace (h : m.CanPlace base size) : ¬ m.OutOfMemory size :=
+theorem not_outOfMemory_of_canPlace (h : m.CanPlace base size alignment) : ¬ m.OutOfMemory size alignment :=
   fun oom => oom (canAllocate_of_canPlace h)
 
-theorem CanPlace.valid (h : m.CanPlace base size) (small : size.toNat < MemoryObject.sizeLimit) :
+theorem CanPlace.valid (h : m.CanPlace base size alignment) (small : size.toNat < MemoryObject.sizeLimit) :
     (MemoryObject.mk base size.toNat).Valid :=
   ⟨small, Nat.lt_of_succ_le h.fits⟩
 
-instance (mem : MemoryState) (addr len : UInt64) : Decidable (mem.CanPlace addr len) :=
-  decidable_of_iff (addr.toNat % objectAlignment.toNat = 0 ∧ arenaSize.toNat ≤ addr.toNat ∧
+instance (mem : MemoryState) (addr len : UInt64) (alignment : Nat) : Decidable (mem.CanPlace addr len alignment) :=
+  decidable_of_iff (addr.toNat % alignment = 0 ∧ arenaSize.toNat ≤ addr.toNat ∧
     addr.toNat + len.toNat + 1 ≤ 2 ^ 64 ∧ ∀ obj ∈ mem.objects,
       obj.base.toNat + obj.size < addr.toNat ∨ addr.toNat + len.toNat < obj.base.toNat)
     ⟨fun ⟨a, b, c, d⟩ => ⟨a, b, c, d⟩, fun h => ⟨h.aligned, h.aboveArena, h.fits, h.apart⟩⟩
@@ -190,14 +195,14 @@ def MemoryState.place (mem : MemoryState) (base size : UInt64) : MemoryState × 
 
 /--
   The lowest address past every object, with a guard byte, and past the arena, rounded up
-  to `objectAlignment`. Everything from here up is free.
+  to the requested alignment. Everything from here up is free.
 
   This is only a fast path. Lower gaps can still be usable.
 -/
-def MemoryState.nextBase (mem : MemoryState) : Nat :=
+def MemoryState.nextBase (mem : MemoryState) (alignment : Nat := objectAlignment.toNat) : Nat :=
   let past := mem.objects.foldl (init := arenaSize.toNat) fun past obj =>
     max past (obj.base.toNat + obj.size + 1)
-  (past + objectAlignment.toNat - 1) / objectAlignment.toNat * objectAlignment.toNat
+  alignTo past alignment
 
 /-- Every term of a running `max` is below its result. -/
 private theorem le_foldl_max (f : MemoryObject → Nat) (l : List MemoryObject) (init : Nat) :
@@ -214,35 +219,51 @@ private theorem le_foldl_max (f : MemoryObject → Nat) (l : List MemoryObject) 
     · simp only [List.foldl_cons]; omega
     · exact h2 obj hobj
 
+private theorem le_alignTo (n a : Nat) : n ≤ alignTo n a := by
+  unfold alignTo
+  split
+  · exact Nat.le_refl _
+  · have h := Nat.div_add_mod (n + a - 1) a
+    rw [Nat.mul_comm] at h
+    have := Nat.mod_lt (n + a - 1) (show 0 < a by omega)
+    omega
+
+private theorem alignTo_mod (n : Nat) {a : Nat} (pos : 0 < a) : alignTo n a % a = 0 := by
+  simp [alignTo, Nat.ne_of_gt pos, Nat.mul_mod_left]
+
+private theorem alignTo_le_aligned {n b a : Nat} (le : n ≤ b) (pos : 0 < a)
+    (aligned : b % a = 0) : alignTo n a ≤ b := by
+  rw [alignTo, ite_eq_right (Nat.ne_of_gt pos)]
+  have eq := Nat.div_mul_cancel (Nat.dvd_of_mod_eq_zero aligned)
+  have h : (n + a - 1) / a < b / a + 1 := by
+    rw [Nat.div_lt_iff_lt_mul pos, Nat.add_mul, Nat.one_mul, eq]
+    omega
+  exact Nat.le_trans (Nat.mul_le_mul_right a (Nat.le_of_lt_succ h)) (Nat.le_of_eq eq)
+
 /-- `nextBase` is a legal placement whenever the object fits below `2 ^ 64`. -/
-theorem MemoryState.canPlace_nextBase (mem : MemoryState) (size : UInt64)
-    (h : mem.nextBase + size.toNat + 1 ≤ 2 ^ 64) : mem.CanPlace mem.nextBase.toUInt64 size := by
-  have hnat : mem.nextBase.toUInt64.toNat = mem.nextBase :=
+theorem MemoryState.canPlace_nextBase (mem : MemoryState) (size : UInt64) {alignment : Nat}
+    (pos : 0 < alignment) (h : mem.nextBase alignment + size.toNat + 1 ≤ 2 ^ 64) :
+    mem.CanPlace (mem.nextBase alignment).toUInt64 size alignment := by
+  have hnat : (mem.nextBase alignment).toUInt64.toNat = mem.nextBase alignment :=
     UInt64.toNat_ofNat_of_lt' (by simp [UInt64.size]; omega)
   obtain ⟨hinit, hobjs⟩ := le_foldl_max (fun obj => obj.base.toNat + obj.size + 1)
     mem.objects.toList arenaSize.toNat
   rw [Array.foldl_toList] at hinit hobjs
-  have hdef : mem.nextBase = (mem.objects.foldl (fun past obj => max past
-      (obj.base.toNat + obj.size + 1)) arenaSize.toNat + 15) / 16 * 16 := rfl
-  have harena : arenaSize.toNat = 0x10000 := rfl
-  have halign : objectAlignment.toNat = 16 := rfl
   refine ⟨?_, ?_, ?_, ?_⟩
-  · rw [hnat, halign]; omega
-  · rw [hnat]; omega
-  · rw [hnat]; omega
+  · rw [hnat]; exact alignTo_mod _ pos
+  · rw [hnat]; exact Nat.le_trans hinit (le_alignTo _ _)
+  · rw [hnat]; exact h
   · intro obj hobj
-    have := hobjs obj (by simpa using hobj)
-    simp only [MemoryObject.Apart, hnat]
-    omega
+    left
+    rw [hnat]
+    exact Nat.le_trans (hobjs obj (by simpa using hobj)) (le_alignTo _ _)
 
-/--
-  The bump allocator's placement: `nextBase`, or `none` if the object does not fit in the
-  remaining tail of the address space.
--/
-def MemoryState.bumpBase? (mem : MemoryState) (size : UInt64) :
-    Option { base : UInt64 // mem.CanPlace base size } :=
-  if h : mem.nextBase + size.toNat + 1 ≤ 2 ^ 64 then
-    some ⟨mem.nextBase.toUInt64, mem.canPlace_nextBase size h⟩
+/-- Use the aligned tail when it fits, without wrapping the address. -/
+def MemoryState.bumpBase? (mem : MemoryState) (size : UInt64)
+    (alignment : Nat := objectAlignment.toNat) :
+    Option { base : UInt64 // mem.CanPlace base size alignment } :=
+  if h : 0 < alignment ∧ mem.nextBase alignment + size.toNat + 1 ≤ 2 ^ 64 then
+    some ⟨(mem.nextBase alignment).toUInt64, mem.canPlace_nextBase size h.1 h.2⟩
   else none
 
 namespace MemoryState
@@ -252,13 +273,11 @@ Compute boundaries in Nat so that even an invalid input cannot wrap a bound. -/
 private def boundaries (m : MemoryState) : List Nat :=
   arenaSize.toNat :: m.objects.toList.map (fun obj => obj.base.toNat + obj.size + 1)
 
-private def alignBase (n : Nat) : UInt64 :=
-  ((n + objectAlignment.toNat - 1) / objectAlignment.toNat * objectAlignment.toNat).toUInt64
-
 /-- Slide a legal base down to the first aligned address after the largest
 preceding boundary. Objects on the right stay disjoint because the end only decreases. -/
-private theorem boundary_complete {m : MemoryState} {base size : UInt64}
-    (h : m.CanPlace base size) : ∃ n ∈ m.boundaries, m.CanPlace (alignBase n) size := by
+private theorem boundary_complete {m : MemoryState} {base size : UInt64} {alignment : Nat}
+    (h : m.CanPlace base size alignment) :
+    ∃ n ∈ m.boundaries, m.CanPlace (alignTo n alignment).toUInt64 size alignment := by
   let left := m.boundaries.filter (· ≤ base.toNat)
   have arena : arenaSize.toNat ∈ left :=
     List.mem_filter.mpr ⟨List.mem_cons_self, decide_eq_true h.aboveArena⟩
@@ -267,17 +286,20 @@ private theorem boundary_complete {m : MemoryState} {base size : UInt64}
   obtain ⟨mem, le⟩ := List.mem_filter.mp hn
   have bound : n ≤ base.toNat := of_decide_eq_true le
   have lower : arenaSize.toNat ≤ n := List.le_max_of_mem arena
-  have aligned := h.aligned
-  have width : objectAlignment.toNat = 16 := rfl
-  rw [width] at aligned
-  have round : (alignBase n).toNat = (n + 15) / 16 * 16 := by
-    unfold alignBase
-    have room := base.toNat_lt
-    rw [width, UInt64.toNat_ofNat_of_lt' (by simp only [UInt64.size]; omega)]
+  have pos : 0 < alignment := by
+    have := h.aligned
+    have lo := h.aboveArena
+    have arenaPos : arenaSize.toNat = 0x10000 := rfl
+    by_cases z : alignment = 0
+    · rw [z, Nat.mod_zero] at this
+      omega
     omega
-  have upper : (alignBase n).toNat ≤ base.toNat := by omega
+  have upper := alignTo_le_aligned bound pos h.aligned
+  have low := le_alignTo n alignment
+  have round : (alignTo n alignment).toUInt64.toNat = alignTo n alignment :=
+    UInt64.toNat_ofNat_of_lt' (Nat.lt_of_le_of_lt upper base.toNat_lt)
   refine ⟨n, mem, ?_, by omega, by have := h.fits; omega, ?_⟩
-  · rw [width, round]; omega
+  · rw [round]; exact alignTo_mod n pos
   · intro obj ho
     rcases h.apart obj ho with before | after
     · have hx : obj.base.toNat + obj.size + 1 ∈ left := by
@@ -290,17 +312,18 @@ private theorem boundary_complete {m : MemoryState} {base size : UInt64}
 
 /-- Try the bump placement first. Only on overflow, test at most one candidate
 per object plus the arena start, in object-table order. -/
-def findBase? (m : MemoryState) (size : UInt64) : Option {b // m.CanPlace b size} :=
-  match m.bumpBase? size with
+def findBase? (m : MemoryState) (size : UInt64) (alignment : Nat := objectAlignment.toNat) :
+    Option {b // m.CanPlace b size alignment} :=
+  match m.bumpBase? size alignment with
   | some b => some b
   | none =>
-    let fits := fun n => decide (m.CanPlace (alignBase n) size)
+    let fits := fun n => decide (m.CanPlace (alignTo n alignment).toUInt64 size alignment)
     match h : m.boundaries.find? fits with
-    | some n => some ⟨alignBase n, of_decide_eq_true (List.find?_some (p := fits) h)⟩
+    | some n => some ⟨(alignTo n alignment).toUInt64, of_decide_eq_true (List.find?_some (p := fits) h)⟩
     | none => none
 
-theorem findBase?_eq_none_iff {m : MemoryState} {size : UInt64} :
-    m.findBase? size = none ↔ m.OutOfMemory size := by
+theorem findBase?_eq_none_iff {m : MemoryState} {size : UInt64} {alignment : Nat} :
+    m.findBase? size alignment = none ↔ m.OutOfMemory size alignment := by
   constructor
   · intro h ⟨base, legal⟩
     obtain ⟨n, hn, ok⟩ := boundary_complete legal
@@ -312,12 +335,12 @@ theorem findBase?_eq_none_iff {m : MemoryState} {size : UInt64} :
     · cases h
     · next heq => exact List.find?_eq_none.mp heq n hn (decide_eq_true ok)
   · intro oom
-    cases m.findBase? size with
+    cases m.findBase? size alignment with
     | none => rfl
     | some b => exact (not_outOfMemory_of_canPlace b.property oom).elim
 
-theorem findBase?_isSome_iff {m : MemoryState} {size : UInt64} :
-    (m.findBase? size).isSome ↔ m.CanAllocate size := by
+theorem findBase?_isSome_iff {m : MemoryState} {size : UInt64} {alignment : Nat} :
+    (m.findBase? size alignment).isSome ↔ m.CanAllocate size alignment := by
   simp [Option.isSome_iff_ne_none, findBase?_eq_none_iff, OutOfMemory]
 
 /-- Keep the original bump-only policy for non-LLVM stack operations and symbol setup. -/
@@ -328,9 +351,10 @@ def allocBump (mem : MemoryState) (size : UInt64) : Interp (MemoryState × Point
   | none => Interp.fail none
 
 /-- Deterministic LLVM allocation. Exhaustion of all legal placements is UB. -/
-def alloc (mem : MemoryState) (size : UInt64) : Interp (MemoryState × Pointer) :=
+def alloc (mem : MemoryState) (size : UInt64) (alignment : Nat := objectAlignment.toNat) :
+    Interp (MemoryState × Pointer) :=
   if size.toNat ≥ MemoryObject.sizeLimit then Interp.ub none else
-  match mem.findBase? size with
+  match mem.findBase? size alignment with
   | some base => return mem.place base.1 size
   | none => Interp.ub none
 
