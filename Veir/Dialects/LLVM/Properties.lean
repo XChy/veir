@@ -945,6 +945,18 @@ def LLVMCallIntrinsicProperties.fromAttrDict (attrDict : Std.HashMap ByteArray A
            op_bundle_tags := tags, fastmathFlags := flags,
            arg_attrs := argAttrs, res_attrs := resAttrs }
 
+/-- The mask indexes the concatenated inputs. MLIR encodes poison as -1. -/
+structure LLVMShuffleVectorProperties where
+  mask : DenseArrayAttr
+deriving Inhabited, Repr, Hashable, DecidableEq
+
+def LLVMShuffleVectorProperties.fromAttrDict (attrs : Std.HashMap ByteArray Attribute) :
+    Except String LLVMShuffleVectorProperties := do
+  let some (.denseArrayAttr mask) := attrs["mask".toUTF8]?
+    | throw "llvm.shufflevector: expected a dense array property 'mask'"
+  if attrs.size ≠ 1 then throw "llvm.shufflevector: unexpected property"
+  return { mask }
+
 /--
   Properties of `llvm.insertvalue` and `llvm.extractvalue`: the path into the
   aggregate.

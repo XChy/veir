@@ -575,7 +575,7 @@ theorem OperationPtr.Verified.llvm_mlir__constant_resultType {op : OperationPtr}
     split at opVerify <;> simp_all [reduceCtorEq]
 
 /--
-  The structural facts shared by every verified `llvm.icmp`: exactly 2 operands and 1 result, no
+  The structural facts shared by every verified scalar `llvm.icmp`: exactly 2 operands and 1 result, no
   regions or successors, an `i1` result, and the two operands share a single type. Unlike
   `IsVerifiedIntegerBinop`, the operands need not be integers (`llvm.icmp` also compares pointers),
   so only their mutual equality is recorded.
@@ -600,24 +600,19 @@ private theorem OperationPtr.verifyLLVMICmp_eq_ok {ctx : WfIRContext OpCode} {op
     Except.pure] at h ⊢
   split at h <;> (try split at h) <;> (try split at h) <;> (try split at h) <;> grind
 
-private theorem OperationPtr.verifyLLVMICmp_ok_of_Verified {op : OperationPtr} {opInBounds}
-    (opVerify : op.Verified ctx opInBounds)
-    (armReduces : op.verifyLocalInvariants ctx opInBounds
-      = (op.checkIsNonNullIntegerType ctx opInBounds >>= fun _ =>
-          op.verifyLLVMICmp ctx opInBounds >>= fun _ => pure ())) :
-    op.verifyLLVMICmp ctx opInBounds = .ok () := by
-  rw [Verified, armReduces] at opVerify
-  replace opVerify := Except.ok_of_bind_ok opVerify
-  cases hb : op.verifyLLVMICmp ctx opInBounds with
-  | ok u => rfl
-  | error e => rw [hb] at opVerify; simp [bind, Except.bind] at opVerify
-
-/-- Structural facts from the verifier for a verified `llvm.icmp`. -/
+/-- A verified `llvm.icmp` passes either its scalar or its vector checks. -/
 theorem OperationPtr.Verified.llvm_icmp {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .icmp) :
-    op.IsVerifiedIcmp ctx :=
-  op.verifyLLVMICmp_eq_ok <| op.verifyLLVMICmp_ok_of_Verified opVerify <| by
-    simp [OperationPtr.verifyLocalInvariants, ← getOpType!_eq_getOpType, opType]
+    op.IsVerifiedIcmp ctx ∨
+      ∃ v : VectorType, (op.getResultTypes! ctx.raw).toList = [.of VectorType v] ∧
+        op.verifyLLVMVectorICmp ctx opInBounds v = .ok () := by
+  simp only [OperationPtr.Verified, OperationPtr.verifyLocalInvariants,
+    HasOpInfo.verifyLocalInvariants, OpCode.verifyLocalInvariants,
+    ← OperationPtr.getOpType!_eq_getOpType, opType, Llvm.verifyLocalInvariants] at opVerify
+  replace opVerify := Except.ok_of_bind_ok opVerify
+  split at opVerify
+  · next v _ h => exact Or.inr ⟨v, h, opVerify⟩
+  · exact Or.inl (op.verifyLLVMICmp_eq_ok opVerify)
 
 /--
   Every integer binary operation's `Verified.*` lemma: given that the operation is verified and
@@ -633,23 +628,19 @@ private theorem OperationPtr.Verified.integerBinop {op : OperationPtr} {opInBoun
     op.IsVerifiedIntegerBinop ctx :=
   op.verifyIntegerBinop_eq_ok <| op.verifyIntegerBinop_ok_of_Verified opVerify armReduces
 
-private theorem OperationPtr.verifySelectTypes_ok_of_Verified {op : OperationPtr} {opInBounds}
-    (opVerify : op.Verified ctx opInBounds)
-    (armReduces : op.verifyLocalInvariants ctx opInBounds
-      = (op.checkIsNonNullIntegerType ctx opInBounds >>= fun _ =>
-          op.verifySelectTypes ctx opInBounds >>= fun _ => pure ())) :
-    op.verifySelectTypes ctx opInBounds = .ok () := by
-  rw [Verified, armReduces] at opVerify
-  replace opVerify := Except.ok_of_bind_ok opVerify
-  cases hb : op.verifySelectTypes ctx opInBounds with
-  | ok u => rfl
-  | error e => rw [hb] at opVerify; simp [bind, Except.bind] at opVerify
-
+/-- A verified `llvm.select` passes either its scalar or its vector checks. -/
 theorem OperationPtr.Verified.llvm_select {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .select) :
-    op.IsVerifiedSelect ctx :=
-  op.verifySelectTypes_eq_ok <| op.verifySelectTypes_ok_of_Verified opVerify <| by
-    simp [← getOpType!_eq_getOpType, opType]
+    op.IsVerifiedSelect ctx ∨
+      ∃ v : VectorType, (op.getResultTypes! ctx.raw).toList = [.of VectorType v] ∧
+        op.verifyLLVMVectorSelect ctx opInBounds v = .ok () := by
+  simp only [OperationPtr.Verified, OperationPtr.verifyLocalInvariants,
+    HasOpInfo.verifyLocalInvariants, OpCode.verifyLocalInvariants,
+    ← OperationPtr.getOpType!_eq_getOpType, opType, Llvm.verifyLocalInvariants] at opVerify
+  replace opVerify := Except.ok_of_bind_ok opVerify
+  split at opVerify
+  · next v _ h => exact Or.inr ⟨v, h, opVerify⟩
+  · exact Or.inl (op.verifySelectTypes_eq_ok opVerify)
 
 /--
   Structural facts guaranteed by a successful `verifyLLVMShift` check. Unlike `IsVerifiedIntegerBinop`
@@ -1285,18 +1276,31 @@ theorem OperationPtr.Verified.func_func {op : OperationPtr} {opInBounds}
 What `IsFromVerifiedOp` says about the declared types of an operation.
 -/
 
-/-- The result of a verified `llvm.icmp` is an `i1`. -/
+/-- A comparison produces a scalar i1 or a vector of i1 lanes. -/
 theorem IsFromVerifiedOp.llvm_icmp_resultType {operandTypes : Array TypeAttr}
     {resultType : TypeAttr} {props : propertiesOf (OpCode.llvm .icmp)}
     (h : IsFromVerifiedOp (.llvm .icmp) operandTypes #[resultType] props) :
-    ∃ i : IntegerType, resultType = .of IntegerType i ∧ i.bitwidth = 1 := by
+    (∃ i : IntegerType, resultType = .of IntegerType i ∧ i.bitwidth = 1) ∨
+      ∃ v : VectorType, resultType = .of VectorType v.i1Mask := by
   obtain ⟨ctx, op, hin, hverified, hop, -, hres, -⟩ := h
-  obtain ⟨hn, -, -, -, ⟨i, hi, hw⟩, -⟩ := hverified.llvm_icmp hop
-  have hget := OperationPtr.getResultTypes!.getElem!_eq (ctx := ctx.raw) (op := op) (index := 0)
-    (by omega)
-  rw [hres] at hget
-  simp at hget
-  exact ⟨i, Subtype.ext (by rw [hget, hi]; rfl), hw⟩
+  rcases hverified.llvm_icmp hop with ⟨hn, -, -, -, ⟨i, hi, hw⟩, -⟩ | ⟨v, hv, check⟩
+  · have hget := OperationPtr.getResultTypes!.getElem!_eq (ctx := ctx.raw) (op := op) (index := 0)
+      (by omega)
+    rw [hres] at hget
+    simp at hget
+    exact Or.inl ⟨i, Subtype.ext (by rw [hget, hi]; rfl), hw⟩
+  · rw [hres] at hv
+    change [resultType] = [TypeAttr.of VectorType v] at hv
+    simp only [List.cons.injEq, and_true] at hv
+    right
+    simp only [OperationPtr.verifyLLVMVectorICmp, Except.bind_eq_ok, exists_punit] at check
+    obtain ⟨_, ty, _, vec, _, check⟩ := check
+    refine ⟨vec, ?_⟩
+    rw [hv]
+    split at check
+    · simp [bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at check
+      grind
+    · contradiction
 
 /-- The result of a verified `llvm.intr.ctlz` has the type of its operand. -/
 theorem IsFromVerifiedOp.llvm_intr__ctlz_operandType_eq_resultType

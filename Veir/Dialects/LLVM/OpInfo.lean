@@ -76,6 +76,8 @@ inductive Llvm where
 | store
 | getelementptr
 | insertelement
+| extractelement
+| shufflevector
 | insertvalue
 | extractvalue
 | call
@@ -150,6 +152,7 @@ match op with
 | .trunc => NswNuwProperties
 | .zext | .uitofp => NnegProperties
 | .icmp => IcmpProperties
+| .shufflevector => LLVMShuffleVectorProperties
 | .br => LLVMBrProperties
 | .cond_br => LLVMCondBrProperties
 | .switch => LLVMSwitchProperties
@@ -191,6 +194,7 @@ def Llvm.fromAttrDict
   case intr__assume => exact LLVMAssumeProperties.fromAttrDict attrDict
   case or => exact DisjointProperties.fromAttrDict attrDict
   case zext | uitofp => exact NnegProperties.fromAttrDict attrDict
+  case shufflevector => exact LLVMShuffleVectorProperties.fromAttrDict attrDict
   case icmp => exact IcmpProperties.fromAttrDict attrDict
   case br => exact LLVMBrProperties.fromAttrDict attrDict
   case cond_br => exact LLVMCondBrProperties.fromAttrDict attrDict
@@ -287,6 +291,8 @@ def Llvm.toAttrDict
     let value := IntegerAttr.mk (Int.ofNat props.predicate.toNat) (IntegerType.signless 64)
     dict := dict.insert "predicate".toUTF8 (Attribute.integerAttr value)
     dict
+  | .shufflevector =>
+    (Std.HashMap.emptyWithCapacity 1).insert "mask".toUTF8 (.denseArrayAttr props.mask)
   | .icmp => props.toAttrDict
   | .br => Id.run do
     let mut dict := Std.HashMap.emptyWithCapacity 1
@@ -477,7 +483,8 @@ def Llvm.getEffects (op : Llvm) (props : Llvm.propertiesOf op) : MemoryEffects :
   | .intr__fshl, _ | .intr__fshr, _
   | .icmp, _ | .select, _
   | .trunc, _ | .sext, _ | .zext, _
-  | .getelementptr, _ | .insertelement, _ | .insertvalue, _ | .extractvalue, _
+  | .getelementptr, _ | .insertelement, _ | .extractelement, _ | .shufflevector, _
+  | .insertvalue, _ | .extractvalue, _
   | .br, _ | .cond_br, _ | .switch, _ | .return, _
   | .freeze, _ | .bitcast, _ | .bitextract, _ | .bitinsert, _
   | .inttoptr, _ | .ptrtoint, _
@@ -549,7 +556,7 @@ def Llvm.isTerminator (op : Llvm) : Bool :=
 def Llvm.propagatesPoison : Llvm → Bool
   | .and | .or | .xor | .add | .sub | .mul | .sdiv | .udiv | .srem | .urem
   | .shl | .lshr | .ashr | .icmp | .trunc | .sext | .zext | .bitcast
-  | .inttoptr | .ptrtoint
+  | .inttoptr | .ptrtoint | .extractelement
   | .intr__ctlz | .intr__cttz | .intr__ctpop | .intr__bswap
   | .intr__bitreverse | .intr__fshl | .intr__fshr
   | .intr__smax | .intr__smin | .intr__umax | .intr__umin | .intr__abs
@@ -571,7 +578,7 @@ def Llvm.propagatesPoison : Llvm → Bool
   | .intr__lifetime__start | .intr__lifetime__end | .intr__assume
   | .intr__vastart | .intr__vaend | .va_arg
   | .intr__memset | .intr__memcpy | .intr__memmove
-  | .insertelement
+  | .insertelement | .shufflevector
   | .getelementptr | .insertvalue | .extractvalue | .call | .call_intrinsic | .return
   | .func
   | .module_flags
@@ -859,6 +866,31 @@ def TypeAttr.verifyLLVMVectorType (ty : TypeAttr) (errMsg : String) :
   if !validElementType then
     throw s!"Expected an LLVM-compatible vector element type, but got {vectorType.elementType}"
   return vectorType
+
+/-- The vector mask type for comparisons and elementwise selects. -/
+def VectorType.i1Mask (v : VectorType) : VectorType :=
+  { v with elementType := .integerType (IntegerType.signless 1) }
+
+def OperationPtr.verifyLLVMVectorICmp {OpInfo : Type} [IsOpCode OpInfo]
+    (op : OperationPtr) (ctx : WfIRContext OpInfo) (opIn : op.InBounds ctx.raw)
+    (result : VectorType) : Except String PUnit := do
+  op.verifyPlainOpCounts ctx opIn 2 1
+  let ty ← op.verifyOperandTypesMatch ctx 0 1 "Expected identical vector operands"
+  let v ← ty.verifyLLVMVectorType "Expected an integer vector operand"
+  let some (w, n) := RuntimeValue.vectorLanes? v 1 | throw "Expected an integer vector operand"
+  if w = 0 ∨ n = 0 then throw "Expected nonzero vector length and integer width"
+  if result ≠ v.i1Mask then throw "Expected an i1 vector matching the operand shape"
+
+def OperationPtr.verifyLLVMVectorSelect {OpInfo : Type} [IsOpCode OpInfo]
+    (op : OperationPtr) (ctx : WfIRContext OpInfo) (opIn : op.InBounds ctx.raw)
+    (result : VectorType) : Except String PUnit := do
+  op.verifyPlainOpCounts ctx opIn 3 1
+  let ty ← op.verifyOperandTypesMatch ctx 1 2 "Expected identical vector operands"
+  let v ← ty.verifyLLVMVectorType "Expected a vector operand"
+  if result ≠ v then throw "Expected result type to match select value type"
+  let cond := (op.getOperand! ctx.raw 0).getType! ctx.raw
+  if cond.val ≠ .vectorType v.i1Mask then
+    cond.verifyI1 "Expected i1 or an i1 vector matching the selected vectors"
 
 def OperationPtr.verifyLLVMArithWithOverflow {OpInfo : Type} [IsOpCode OpInfo]
     (op : OperationPtr) (ctx : WfIRContext OpInfo)
@@ -1233,12 +1265,14 @@ def Llvm.verifyLocalInvariants {OpInfo : Type} [IsOpCode OpInfo]
     pure ()
   | .icmp => do
     op.checkIsNonNullIntegerType ctx opIn
-    op.verifyLLVMICmp ctx opIn
-    pure ()
+    if let [⟨.vectorType v, _⟩] := (op.getResultTypes! ctx.raw).toList then
+      op.verifyLLVMVectorICmp ctx opIn v
+    else op.verifyLLVMICmp ctx opIn
   | .select => do
     op.checkIsNonNullIntegerType ctx opIn
-    op.verifySelectTypes ctx opIn
-    pure ()
+    if let [⟨.vectorType v, _⟩] := (op.getResultTypes! ctx.raw).toList then
+      op.verifyLLVMVectorSelect ctx opIn v
+    else op.verifySelectTypes ctx opIn
   | .trunc => do
     op.checkIsNonNullIntegerType ctx opIn
     op.verifyTruncTypes ctx opIn true
@@ -1360,6 +1394,29 @@ def Llvm.verifyLocalInvariants {OpInfo : Type} [IsOpCode OpInfo]
     let valueType := (op.getOperand! ctx.raw 0).getType! ctx.raw
     Llvm.verifyAtomicAccess "llvm.store" properties.ordering properties.alignment
       properties.syncscope valueType [.acquire, .acq_rel]
+  | .extractelement => do
+    op.checkIsNonNullIntegerType ctx opIn
+    op.verifyPlainOpCounts ctx opIn 2 1
+    let v ← ((op.getOperand! ctx.raw 0).getType! ctx.raw).verifyLLVMVectorType
+      "Expected operand 0 to have an LLVM-compatible vector type"
+    ((op.getOperand! ctx.raw 1).getType! ctx.raw).verifyIntegerType
+      "Expected operand 1 to have integer type"
+    if ((op.getResult 0).getType! ctx.raw).val ≠ v.elementType then
+      throw "Expected the result to have the vector element type"
+  | .shufflevector => do
+    op.checkIsNonNullIntegerType ctx opIn
+    op.verifyPlainOpCounts ctx opIn 2 1
+    let ty ← op.verifyOperandTypesMatch ctx 0 1 "Expected identical vector operands"
+    let v ← ty.verifyLLVMVectorType "Expected vector operands"
+    let mask := (op.getProperties! ctx.raw Llvm.shufflevector).mask
+    if mask.elementType ≠ IntegerType.signless 32 ∨ mask.values.isEmpty then
+      throw "Expected a nonempty i32 shuffle mask"
+    if v.isScalable && mask.values.any (· != 0) then
+      throw "Expected a zero splat mask for scalable vectors"
+    if mask.values.any (fun i => i < -1 || i ≥ (2 * v.shape[0]! : Nat)) then
+      throw "Shuffle index outside the concatenated input vectors"
+    op.verifyResultTypeMatches ctx (.of VectorType { v with shape := #[mask.values.size] })
+      "Expected the result length to match the mask and the element type to match the inputs"
   | .insertelement => do
     op.checkIsNonNullIntegerType ctx opIn
     op.verifyPlainOpCounts ctx opIn 3 1
@@ -1880,7 +1937,41 @@ def Llvm.interpretOp' (opType : Veir.Llvm) (properties : propertiesOf opType)
     if _ : ty.format.IsIEEE then
       return (#[.float ty (LLVM.Float.uitofp val properties.nneg)], mem, none)
     else none
+  | .insertelement => do
+    let [.vec w xs, .int w' x, .int _ index] := operands.toList | none
+    if h : w' ≠ w then none else
+    let x := x.cast (by simp at h; exact h)
+    if let .val i := index then
+      if hi : i.toNat < xs.size then
+        return (#[.vec w (xs.set i.toNat x hi)], mem, none)
+    return (#[.vec w (Array.replicate xs.size .poison)], mem, none)
+  | .extractelement => do
+    let [.vec w xs, .int _ index] := operands.toList | none
+    let .val i := index | return (#[.int w .poison], mem, none)
+    return (#[.int w (xs[i.toNat]?.getD .poison)], mem, none)
+  | .shufflevector => do
+    let [.vec w xs, .vec w' ys] := operands.toList | none
+    if h : w' ≠ w then none else
+    let [⟨.vectorType v, _⟩] := resultTypes.toList | none
+    -- A scalable result needs the runtime vscale, which is not available here.
+    if v.isScalable ∨ xs.size ≠ ys.size then none else
+    let mask := properties.mask
+    if mask.elementType ≠ IntegerType.signless 32 ∨ mask.values.isEmpty ∨
+        RuntimeValue.vectorLanes? v 1 ≠ some (w, mask.values.size) then none else
+    let lanes ← mask.values.mapM fun i => do
+      if i = -1 then return LLVM.Int.poison
+      if i < 0 then none else
+      if hi : i.toNat < xs.size then return xs[i.toNat]
+      let some y := ys[i.toNat - xs.size]? | none
+      return y.cast (by simp at h; exact h)
+    return (#[.vec w lanes], mem, none)
   | .icmp => do
+    if let [.vec w xs, .vec w' ys] := operands.toList then
+      if h : w' ≠ w then none else
+      if xs.size ≠ ys.size then none else
+      let lanes := Array.zipWith (fun x y =>
+        LLVM.Int.icmp x (y.cast (by simp at h; exact h)) properties.predicate) xs ys
+      return (#[.vec 1 lanes], mem, none)
     -- Pointer comparisons observe addresses, including when provenance differs.
     if let [.addr lhs, .addr rhs] := operands.toList then
       return (#[.int 1 (LLVM.Int.icmp lhs.toInt rhs.toInt properties.predicate)], mem, none)
@@ -1889,6 +1980,18 @@ def Llvm.interpretOp' (opType : Veir.Llvm) (properties : propertiesOf opType)
     let rhs := rhs.cast (by simpa using h)
     return (#[.int 1 (LLVM.Int.icmp lhs rhs properties.predicate)], mem, none)
   | .select => do
+    if let [cond, .vec w xs, .vec w' ys] := operands.toList then
+      if h : w' ≠ w then none else
+      if xs.size ≠ ys.size then none else
+      let ys := ys.map (·.cast (by simp at h; exact h))
+      match cond with
+      | .int 1 (.val c) => return (#[.vec w (if c == 1#1 then xs else ys)], mem, none)
+      | .int 1 .poison => return (#[.vec w (Array.replicate xs.size .poison)], mem, none)
+      | .vec 1 cs =>
+        if cs.size ≠ xs.size then none else
+        let lanes := Array.zipWith (fun c (x, y) => LLVM.Int.select c x y) cs (xs.zip ys)
+        return (#[.vec w lanes], mem, none)
+      | _ => none
     if let [.int 1 cond, .addr lhs, .addr rhs] := operands.toList then
       let .val c := cond | return (#[.addr .poison], mem, none)
       return (#[.addr (if c == 1#1 then lhs else rhs)], mem, none)
