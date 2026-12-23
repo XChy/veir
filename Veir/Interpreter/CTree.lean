@@ -141,8 +141,8 @@ abbrev ChoiceC := FreezeC.{0} ⊕ₑ AllocC
 
 /-- A function call effect (input type), including its arguments and the memory at the call. -/
 structure CallEIn where
-  /-- The symbol of the called function, such as `@f`. -/
-  callee : String
+  /-- The decoded name of the called function. -/
+  callee : ByteArray
   arguments : Array RuntimeValue
   memory : MemoryState
 
@@ -164,8 +164,8 @@ def interpretCall {EIn CIn} {E : EIn → Type} {C : CIn → Type} {P : Type} [Ca
     : CTree E C (Array RuntimeValue × MemoryState × Option ControlFlowAction) := do
   let callee ← match callOpInterface.getCallableForCallee? properties operands with
     | some (.symbol ref) => do
-      let some name := ref.getName? >>= String.fromUTF8? | fail
-      pure ("@" ++ name)
+      let some name := ref.getName? | fail
+      pure name
     | some (.value (.addr (.val ptr))) => do
       let some callee := mem.globalAt? ptr | ub
       pure callee
@@ -224,6 +224,13 @@ theorem Sim.monadLift_ub {EIn CIn} {E : EIn → Type} {C : CIn → Type} [ErrorE
 theorem Sim.monadLift_fail {EIn CIn} {E : EIn → Type} {C : CIn → Type} [ErrorE -< E] [UBE -< E]
     (location : Option OperationPtr) :
     (monadLift (Interp.fail location) : CTree E C α) = fail := by
+  rfl
+
+/-- Lifting a successful outcome returns its value. -/
+@[simp]
+theorem Sim.monadLift_ok {EIn CIn} {E : EIn → Type} {C : CIn → Type} [ErrorE -< E] [UBE -< E]
+    (value : α) :
+    (monadLift (Interp.ok value) : CTree E C α) = pure value := by
   rfl
 
 theorem Sim.bind_monadLift_left_iff {EIn CIn C'In} {E : EIn → Type}
@@ -469,8 +476,6 @@ theorem vis_iff (e : EIn) (k : E e → CTree E C R) (r : Interp R) :
   · rintro (⟨rfl, rfl⟩ | ⟨rfl, rfl⟩)
     · exact .fail
     · exact .ub
-
-
 
 /-- Lifting an `Interp` computation preserves its successful outcome. -/
 @[simp, grind =]

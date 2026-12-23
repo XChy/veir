@@ -54,39 +54,8 @@ elab "checkPuddleSimpTactic" : tactic => do
           check decl.type
           if let some value := decl.value? then check value
 
-/--
-Discharge the structural CTree validity obligations, leaving semantic preservation.
-
-`simpPuddleValid (split := [x, y])` runs `cases` on the listed variables when
-checking structural well-formedness. Semantic preservation keeps the choices
-symbolic. By default no variables are split.
--/
-syntax "simpPuddleValid" (" (" &"split" " := " "[" ident,* "]" ")")? : tactic
-
-open Lean Elab Tactic in
-elab_rules : tactic
-| `(tactic| simpPuddleValid $[(split := [$choices:ident,*])]?) => withMainContext do
-  unless (← getMainTarget).isAppOf ``Pattern.Valid do
-    throwError "expected a CTree pattern validity goal"
-  /- Create the tactic to split the listed variables. -/
-  let mut splitChoices ← `(tactic| skip)
-  if let some choices := choices then
-    for choice in choices.getElems do
-      splitChoices ← `(tactic| $splitChoices <;> cases $choice:ident)
-
-  evalTactic (← `(tactic| (
-    /- The pattern may already be normalized, e.g. by `cbv`. -/
-    try unfoldPuddleBuilder
-    constructor
-    · conv => arg 1; cbv
-      /- Eliminate empty-list quantifiers before unfolding opcode metadata. -/
-      simp only [Pattern.Supported, List.forall_mem_cons, List.not_mem_nil,
-        false_implies, implies_true]
-      simp [get_effects, is_terminator]
-    · cbv
-    · /- When checking for structural validity,
-         split the listed variables and prove each case. -/
-      $splitChoices <;> open scoped Veir.Puddle.PuddleCbv in cbv
+/-- Normalize matcher and creation semantics, also for conditional refinement goals. -/
+macro "simpPuddleSemantics" : tactic => `(tactic| (
     /- Normalize semantic plumbing while keeping operation denotations opaque. -/
     simp only [Pattern.PreservesSemantics, MatchProg.Models,
       Veir.Puddle.MatchProg.bindingDecls, List.partition_eq_filter_filter,
@@ -128,7 +97,42 @@ elab_rules : tactic
       ↓apply_ite (SemanticAssignment.getValue _), ↓apply_ite (SemanticAssignment.getValueType _),
       ↓apply_ite (SemanticAssignment.getType _), ↓apply_ite (SemanticAssignment.getProperty _),
       ← apply_ite some, ite_self]
-    checkPuddleSimpTactic)))
+    checkPuddleSimpTactic))
+
+/--
+Discharge the structural CTree validity obligations, leaving semantic preservation.
+
+`simpPuddleValid (split := [x, y])` runs `cases` on the listed variables when
+checking structural well-formedness. Semantic preservation keeps the choices
+symbolic. By default no variables are split.
+-/
+syntax "simpPuddleValid" (" (" &"split" " := " "[" ident,* "]" ")")? : tactic
+
+open Lean Elab Tactic in
+elab_rules : tactic
+| `(tactic| simpPuddleValid $[(split := [$choices:ident,*])]?) => withMainContext do
+  unless (← getMainTarget).isAppOf ``Pattern.Valid do
+    throwError "expected a CTree pattern validity goal"
+  /- Create the tactic to split the listed variables. -/
+  let mut splitChoices ← `(tactic| skip)
+  if let some choices := choices then
+    for choice in choices.getElems do
+      splitChoices ← `(tactic| $splitChoices <;> cases $choice:ident)
+
+  evalTactic (← `(tactic| (
+    /- The pattern may already be normalized, e.g. by `cbv`. -/
+    try unfoldPuddleBuilder
+    constructor
+    · conv => arg 1; cbv
+      /- Eliminate empty-list quantifiers before unfolding opcode metadata. -/
+      simp only [Pattern.Supported, List.forall_mem_cons, List.not_mem_nil,
+        false_implies, implies_true]
+      simp [get_effects, is_terminator]
+    · cbv
+    · /- When checking for structural validity,
+         split the listed variables and prove each case. -/
+      $splitChoices <;> open scoped Veir.Puddle.PuddleCbv in cbv
+    simpPuddleSemantics)))
 
 end
 

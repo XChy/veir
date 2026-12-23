@@ -12,6 +12,7 @@ public import Veir.Interpreter.Memory
 public import Veir.Data.LLVM.Int.Basic
 public import Veir.Data.GMIR.Basic
 import Veir.Dialects.Builtin.Properties
+import all Veir.IR.Attribute
 meta import Veir.Meta.OpCode
 
 open Veir.Data.GMIR
@@ -209,6 +210,21 @@ def LLT.ofType? (type : TypeAttr) : Option LLT :=
   | .floatType type => some (.float type.format)
   | _ => none
 
+/-- A type with an `LLT` is an integer, a pointer or a float type. -/
+theorem LLT.forall_isSome_ofType?_iff (P : TypeAttr → Prop) :
+    (∀ t, (LLT.ofType? t).isSome = true → P t) ↔
+      (∀ i : IntegerType, P (.of IntegerType i)) ∧
+        (∀ p : LLVM.PointerType, P (.of LLVM.PointerType p)) ∧
+          (∀ f : FloatType, P (.of FloatType f)) := by
+  constructor
+  · intro h
+    exact ⟨fun i => h _ rfl, fun p => h _ rfl, fun f => h _ rfl⟩
+  · rintro ⟨hi, hp, hf⟩ ⟨t, ht⟩ h
+    cases t <;> simp [LLT.ofType?] at h
+    · exact hi _
+    · exact hf _
+    · exact hp _
+
 /--
 This replicates the type-group information in LLVM's `GenericOpcodes.td`
 (llvm/include/llvm/Target/GenericOpcodes.td).
@@ -353,6 +369,12 @@ def GMIR.interpretOp' (opType : Veir.GMIR) (properties : propertiesOf opType)
     let rhs := rhs.cast (by simp at h; exact h)
     return (#[.int bw (Data.LLVM.Int.add lhs rhs properties.nsw properties.nuw)], mem, none)
   | .g_icmp => do
+    if let [.addr lhs, .addr rhs] := operands.toList then
+      let cmp := Data.LLVM.Int.icmp lhs.toInt rhs.toInt properties.predicate
+      let some resType := resultTypes[0]? | none
+      let .integerType resBw := resType.val | none
+      if h : 1 < resBw.bitwidth then return (#[.int resBw.bitwidth (cmp.zext _ false h)], mem, none)
+      return (#[.int 1 cmp], mem, none)
     let [.int bw lhs, .int bw' rhs] := operands.toList | none
     if h : bw' ≠ bw then none else
     let rhs := rhs.cast (by simpa using h)
@@ -363,6 +385,9 @@ def GMIR.interpretOp' (opType : Veir.GMIR) (properties : propertiesOf opType)
     if h : 1 < resBw.bitwidth then return (#[.int resBw.bitwidth (cmp.zext _ false h)], mem, none)
     return (#[.int 1 cmp], mem, none)
   | .g_select => do
+    if let [.int 1 cond, .addr lhs, .addr rhs] := operands.toList then
+      let .val c := cond | return (#[.addr .poison], mem, none)
+      return (#[.addr (if c == 1#1 then lhs else rhs)], mem, none)
     let [.int _ cond, .int bw lhs, .int bw' rhs] := operands.toList | none
     if h : bw' ≠ bw then none else
     let rhs := rhs.cast (by simp at h; exact h)
@@ -418,7 +443,7 @@ def GMIR.interpretOp' (opType : Veir.GMIR) (properties : propertiesOf opType)
     let [.int w val] := operands.toList | none
     return (#[.int w val.freeze], mem, none)
   | .g_global_value => do
-    let some p := mem.pointerToGlobal properties.global_name.value | none
+    let some p := mem.pointerToGlobalRef properties.global_name | none
     return (#[.addr (.val p)], mem, none)
   | .g_mul => do
     let [.int bw lhs, .int bw' rhs] := operands.toList | none

@@ -98,3 +98,24 @@ private def allocated (mem : MemoryState) (size : UInt64) : Option (MemoryState 
   let .ok mem := mem.llvmStore p shifted | return false
   let .ok loaded := mem.llvmLoad p (TypeAttr.of LLVM.ByteType ⟨64⟩) | return false
   return loaded == shifted
+
+/- One vector access must fit in one object, even for a wildcard pointer. -/
+#guard Id.run do
+  let mem := { MemoryState.empty with objects := #[⟨0, 0⟩, ⟨65536, 4⟩, ⟨65540, 4⟩] }
+  let p : Data.Pointer := ⟨some 1, 65536⟩
+  let ty : TypeAttr := VectorType.mk #[2] (.integerType (IntegerType.signless 32)) #[]
+  let v := RuntimeValue.vec 32 #[.val 1, .val 2]
+  return (p.lane 4 1).object == p.object && (mem.llvmLoad p ty).isUB &&
+    (mem.llvmLoad p.wildcard ty).isUB && (mem.llvmStore p v).isUB &&
+    (mem.llvmStore p.wildcard v).isUB
+
+/- Reassembling intact bytes restores the pointer. Partial writes destroy tags. -/
+#guard Id.run do
+  let p : Data.Pointer := ⟨some 1, 65536⟩
+  let tags := ByteProvenance.ofPtr (.val p)
+  let high := tags.bitextract 64 (.val 32) 32
+  let low := tags.bitextract 64 (.val 0) 32
+  let joined := low.bitinsert high 64 (.val 32) 32
+  let overwritten := joined.bitinsert #[] 64 (.val 7) 2
+  return joined == tags && (tags.bitextract 64 (.val 1) 8).isEmpty &&
+    overwritten[0]?.join.isNone && overwritten[1]?.join.isNone && overwritten[2]? == tags[2]?
