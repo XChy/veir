@@ -693,6 +693,12 @@ def require_operands(op: Operation, count: int) -> None:
         raise Error(f"{op.name} expects {count} operands")
 
 
+def intrinsic_suffix(typ: str) -> str:
+    """LLVM overload suffix for scalars and fixed integer vectors."""
+    m = re.fullmatch(r"<(\d+) x (i\d+)>", typ)
+    return f"v{m.group(1)}{m.group(2)}" if m else typ
+
+
 def translate_intrinsic(
     op: Operation,
     out_result: str,
@@ -711,6 +717,19 @@ def translate_intrinsic(
         src = llvm_value(op.operands[0], aliases)
         return [f"  {out_result} = freeze {typ} {src}"]
 
+    if name.startswith("llvm.intr.vector.reduce."):
+        require_operands(op, 1)
+        kind = name.removeprefix("llvm.intr.vector.reduce.")
+        typ = convert_type(op.operand_types[0])
+        res = convert_type(dst_type)
+        if kind not in ("add", "mul", "and", "or", "xor", "smin", "smax", "umin", "umax"):
+            raise Error(f"unsupported vector reduction {name}")
+        if not re.fullmatch(rf"<\d+ x {re.escape(res)}>", typ):
+            raise Error(f"{name} expects a vector of its result type")
+        func = f"@llvm.vector.reduce.{kind}.{intrinsic_suffix(typ)}"
+        declarations.add(f"declare {res} {func}({typ})")
+        return [f"  {out_result} = call {res} {func}({typ} {llvm_value(op.operands[0], aliases)})"]
+
     if name in SIMPLE_INTRINSICS:
         base, arity = SIMPLE_INTRINSICS[name]
         require_operands(op, arity)
@@ -718,8 +737,9 @@ def translate_intrinsic(
             raise Error(f"{name} operand/result types must match")
         typ = convert_type(dst_type)
         args = ", ".join(f"{typ} {llvm_value(o, aliases)}" for o in op.operands)
-        declarations.add(f"declare {typ} @llvm.{base}.{typ}({', '.join([typ] * arity)})")
-        return [f"  {out_result} = call {typ} @llvm.{base}.{typ}({args})"]
+        func = f"@llvm.{base}.{intrinsic_suffix(typ)}"
+        declarations.add(f"declare {typ} {func}({', '.join([typ] * arity)})")
+        return [f"  {out_result} = call {typ} {func}({args})"]
 
     if name in CMP_INTRINSICS:
         base = CMP_INTRINSICS[name]
@@ -729,8 +749,9 @@ def translate_intrinsic(
         typ = convert_type(op.operand_types[0])
         res = convert_type(dst_type)
         args = ", ".join(f"{typ} {llvm_value(o, aliases)}" for o in op.operands)
-        declarations.add(f"declare {res} @llvm.{base}.{res}.{typ}({typ}, {typ})")
-        return [f"  {out_result} = call {res} @llvm.{base}.{res}.{typ}({args})"]
+        func = f"@llvm.{base}.{intrinsic_suffix(res)}.{intrinsic_suffix(typ)}"
+        declarations.add(f"declare {res} {func}({typ}, {typ})")
+        return [f"  {out_result} = call {res} {func}({args})"]
 
     if name in ZERO_POISON_INTRINSICS:
         base = ZERO_POISON_INTRINSICS[name]
@@ -740,8 +761,9 @@ def translate_intrinsic(
         typ = convert_type(dst_type)
         src = llvm_value(op.operands[0], aliases)
         poison = parse_zero_poison(op.attr)
-        declarations.add(f"declare {typ} @llvm.{base}.{typ}({typ}, i1)")
-        return [f"  {out_result} = call {typ} @llvm.{base}.{typ}({typ} {src}, i1 {poison})"]
+        func = f"@llvm.{base}.{intrinsic_suffix(typ)}"
+        declarations.add(f"declare {typ} {func}({typ}, i1)")
+        return [f"  {out_result} = call {typ} {func}({typ} {src}, i1 {poison})"]
 
     if name in INT_MIN_POISON_INTRINSICS:
         base = INT_MIN_POISON_INTRINSICS[name]
@@ -751,8 +773,9 @@ def translate_intrinsic(
         typ = convert_type(dst_type)
         src = llvm_value(op.operands[0], aliases)
         poison = parse_bool_immarg(op.attr, "is_int_min_poison", name)
-        declarations.add(f"declare {typ} @llvm.{base}.{typ}({typ}, i1)")
-        return [f"  {out_result} = call {typ} @llvm.{base}.{typ}({typ} {src}, i1 {poison})"]
+        func = f"@llvm.{base}.{intrinsic_suffix(typ)}"
+        declarations.add(f"declare {typ} {func}({typ}, i1)")
+        return [f"  {out_result} = call {typ} {func}({typ} {src}, i1 {poison})"]
 
     return None
 
@@ -798,6 +821,28 @@ def translate_nonterminator(
         aliases[result] = "poison"
         value_types[result] = op.result_types[0]
         return []
+
+    if name == "llvm.intr.assume":
+        sizes = parse_i32_array(op.attr, "op_bundle_sizes")
+        tags = parse_attr_text(op.attr, "op_bundle_tags") or "[]"
+        if sizes is None or any(n < 0 for n in sizes) or not re.fullmatch(r"\[.*\]", tags, re.S):
+            raise Error("invalid assume bundle attributes")
+        require_operands(op, 1 + sum(sizes))
+        names = split_top_level(tags[1:-1]) if tags[1:-1].strip() else []
+        if len(names) != len(sizes) or op.operand_types[0] != "i1" or op.result_types:
+            raise Error("invalid assume operands or results")
+        bundles = []
+        start = 1
+        for tag, size in zip(names, sizes, strict=True):
+            if not re.fullmatch(r'"[a-z_]+"', tag):
+                raise Error(f"unsupported assume bundle tag {tag}")
+            args = [f"{convert_type(op.operand_types[i])} {llvm_value(op.operands[i], aliases)}"
+                    for i in range(start, start + size)]
+            bundles.append(f"{tag}({', '.join(args)})")
+            start += size
+        suffix = f" [ {', '.join(bundles)} ]" if bundles else ""
+        declarations.add("declare void @llvm.assume(i1)")
+        return [f"  call void @llvm.assume(i1 {llvm_value(op.operands[0], aliases)}){suffix}"]
 
     if name in ("llvm.intr.memcpy", "llvm.intr.memmove", "llvm.intr.memset"):
         if op.result is not None or op.result_types:
@@ -872,12 +917,15 @@ def translate_nonterminator(
         def bits(t: str) -> int | None:
             if t == "ptr":
                 return 64
+            m = re.fullmatch(r"<(\d+) x i(\d+)>", t)
+            if m:
+                return int(m.group(1)) * int(m.group(2))
             m = re.fullmatch(r"[ib](\d+)", t)
             return int(m.group(1)) if m else None
-        if (("b" in (src_type[0], dst[0]) and src_type[0] != dst[0]
-             or {src_type[0], dst[0]} == {"b"})
-                and bits(src_type) == bits(dst)):
-            # The byte type holds the bits of any value, pointers included.
+        # The byte type holds pointer bits too. Integer vectors only
+        # reinterpret other integer vectors or scalar integers.
+        kinds = {src_type[0], dst[0]}
+        if ("b" in kinds or kinds <= {"<", "i"}) and bits(src_type) is not None and bits(src_type) == bits(dst):
             src = llvm_value(op.operands[0], aliases)
             return [f"  {out_result} = bitcast {src_type} {src} to {dst}"]
         # A bitcast between a pointer and an integer is one LLVM spells
@@ -934,7 +982,13 @@ def translate_nonterminator(
                 indices.append(f"i32 {value}")
         if next_dynamic != len(op.operands):
             raise Error("llvm.getelementptr: more operands than dynamic indices")
-        return [f"  {out_result} = getelementptr {elem}, ptr {ptr}"
+        flags = parse_int_attr(op.attr, "noWrapFlags") if "noWrapFlags" in parse_attr_items(op.attr) else 0
+        if not 0 <= flags <= 7:
+            raise Error("invalid getelementptr no-wrap flags")
+        mods = "inbounds " if flags & 1 else "nusw " if flags & 2 else ""
+        if flags & 4:
+            mods += "nuw "
+        return [f"  {out_result} = getelementptr {mods}{elem}, ptr {ptr}"
                 + "".join(f", {index}" for index in indices)]
 
     # Intrinsics and freeze carry their own attributes and bypass flag parsing.

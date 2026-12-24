@@ -111,6 +111,21 @@ def getTypePreferredAlignment (layout : DataLayout) (type : Attribute) : Option 
 def getTypeAllocSize (layout : DataLayout) (type : Attribute) : Option Nat :=
   (layout.query type).map (·.allocSize)
 
+/-- Resolve one GEP index to its next type and a scaled index. A struct
+field contributes a constant byte offset with unit stride. -/
+def gepStep (layout : DataLayout) (outer : Attribute) (index : GEPIndex α) :
+    Option (Attribute × GEPIndex α × Nat) := do
+  match outer, index with
+  | .llvmArrayType { type, .. }, index =>
+    return (type, index, ← layout.getTypeAllocSize type)
+  | .llvmStructType { packed, body, .. }, .const c =>
+    guard (c ≥ 0)
+    let (offsets, _) := structLayout (← body.mapM layout.query) packed
+    let field ← body[c.toNat]?
+    let offset ← offsets[c.toNat]?
+    return (field, .const offset, 1)
+  | _, _ => none
+
 /--
   Decompose the address a `getelementptr` over `elemType` computes into a
   constant byte offset plus, for each dynamic index, its byte stride: the address
@@ -122,18 +137,11 @@ def gepOffsets (layout : DataLayout) (elemType : Attribute) (indices : Array (GE
   let mut dynamic := #[]
   let mut outer := Attribute.llvmArrayType { size := 0, type := elemType }
   for index in indices do
-    match outer, index with
-    | .llvmArrayType { type, .. }, index =>
-      let stride ← layout.getTypeAllocSize type
-      match index with
-      | .const c => offset := offset + c * stride
-      | .dynamic v => dynamic := dynamic.push (v, stride)
-      outer := type
-    | .llvmStructType { packed, body, .. }, .const c =>
-      let (offsets, _) := structLayout (← body.mapM layout.query) packed
-      offset := offset + offsets[c.toNat]!
-      outer := body[c.toNat]!
-    | _, _ => none
+    let (next, term, stride) ← layout.gepStep outer index
+    match term with
+    | .const c => offset := offset + c * stride
+    | .dynamic v => dynamic := dynamic.push (v, stride)
+    outer := next
   return (offset, dynamic)
 
 end DataLayout

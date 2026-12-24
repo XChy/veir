@@ -664,22 +664,22 @@ private theorem OperationPtr.verifyLLVMShift_eq_ok {ctx : WfIRContext OpCode} {o
     Except.bind, throw, throwThe, MonadExceptOf.throw, pure, Except.pure] at h
   grind [getNumOperands!_eq_getNumOperands, getNumResults!_eq_getNumResults]
 
-/-- Both input vectors and the result have one common integer vector type. -/
-def OperationPtr.IsVerifiedLLVMVectorBinop (op : OperationPtr) (ctx : WfIRContext OpCode) : Prop :=
+/-- All input vectors and the result have one common integer vector type. -/
+def OperationPtr.IsVerifiedLLVMVectorOp (op : OperationPtr) (ctx : WfIRContext OpCode)
+    (arity : Nat) : Prop :=
   ∃ (v : VectorType) (w n : Nat), RuntimeValue.vectorLanes? v 1 = some (w, n) ∧
     w ≠ 0 ∧ n ≠ 0 ∧
-    op.getOperandTypes! ctx.raw = #[.of VectorType v, .of VectorType v] ∧
+    op.getOperandTypes! ctx.raw = Array.replicate arity (.of VectorType v) ∧
     (op.getResultTypes! ctx.raw).toList = [.of VectorType v]
 
-private theorem OperationPtr.Verified.llvmVectorOrScalar {op : OperationPtr} {opInBounds}
-    {scalar : Except String PUnit} {P : Prop}
-    (opVerify : op.Verified ctx opInBounds) (scalar_ok : scalar = .ok () → P)
-    (armReduces : op.verifyLocalInvariants ctx opInBounds =
-      (op.checkIsNonNullIntegerType ctx opInBounds >>= fun _ =>
-        op.verifyLLVMVectorOrScalar ctx opInBounds (fun _ => scalar))) :
-    P ∨ op.IsVerifiedLLVMVectorBinop ctx := by
-  rw [Verified, armReduces] at opVerify
-  replace opVerify := Except.ok_of_bind_ok opVerify
+abbrev OperationPtr.IsVerifiedLLVMVectorBinop (op : OperationPtr) (ctx : WfIRContext OpCode) :=
+  op.IsVerifiedLLVMVectorOp ctx 2
+
+private theorem OperationPtr.verifyLLVMVectorOrScalar_ok {op : OperationPtr} {opInBounds}
+    {scalar : Unit → Except String PUnit} {P : Prop} {arity : Nat} {bswap : Bool}
+    (opVerify : op.verifyLLVMVectorOrScalar ctx opInBounds scalar arity bswap = .ok ())
+    (scalar_ok : scalar () = .ok () → P) :
+    P ∨ op.IsVerifiedLLVMVectorOp ctx arity := by
   unfold verifyLLVMVectorOrScalar at opVerify
   split at opVerify
   · next v _ h =>
@@ -692,16 +692,27 @@ private theorem OperationPtr.Verified.llvmVectorOrScalar {op : OperationPtr} {op
       · contradiction
   · exact Or.inl (scalar_ok opVerify)
 
+private theorem OperationPtr.Verified.llvmVectorOrScalar {op : OperationPtr} {opInBounds}
+    {scalar : Except String PUnit} {P : Prop} {arity : Nat} {bswap : Bool}
+    (opVerify : op.Verified ctx opInBounds) (scalar_ok : scalar = .ok () → P)
+    (armReduces : op.verifyLocalInvariants ctx opInBounds =
+      (op.checkIsNonNullIntegerType ctx opInBounds >>= fun _ =>
+        op.verifyLLVMVectorOrScalar ctx opInBounds (fun _ => scalar) arity bswap)) :
+    P ∨ op.IsVerifiedLLVMVectorOp ctx arity := by
+  rw [Verified, armReduces] at opVerify
+  replace opVerify := Except.ok_of_bind_ok opVerify
+  exact verifyLLVMVectorOrScalar_ok opVerify scalar_ok
+
 theorem OperationPtr.Verified.llvm_shl {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .shl) :
     op.IsVerifiedLLVMShift ctx ∨ op.IsVerifiedLLVMVectorBinop ctx :=
-  opVerify.llvmVectorOrScalar (OperationPtr.verifyLLVMShift_eq_ok (opInBounds := opInBounds)) <| by
+  opVerify.llvmVectorOrScalar (bswap := false) (OperationPtr.verifyLLVMShift_eq_ok (opInBounds := opInBounds)) <| by
     simp [← getOpType!_eq_getOpType, opType]
 
 theorem OperationPtr.Verified.llvm_lshr {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .lshr) :
     op.IsVerifiedLLVMShift ctx ∨ op.IsVerifiedLLVMVectorBinop ctx :=
-  opVerify.llvmVectorOrScalar (OperationPtr.verifyLLVMShift_eq_ok (opInBounds := opInBounds)) <| by
+  opVerify.llvmVectorOrScalar (bswap := false) (OperationPtr.verifyLLVMShift_eq_ok (opInBounds := opInBounds)) <| by
     simp [← getOpType!_eq_getOpType, opType]
 
 theorem OperationPtr.Verified.arith_addi {op : OperationPtr} {opInBounds}
@@ -829,19 +840,19 @@ theorem OperationPtr.Verified.arith_xori {op : OperationPtr} {opInBounds}
 theorem OperationPtr.Verified.llvm_and {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .and) :
     op.IsVerifiedIntegerBinop ctx ∨ op.IsVerifiedLLVMVectorBinop ctx :=
-  opVerify.llvmVectorOrScalar (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
+  opVerify.llvmVectorOrScalar (bswap := false) (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
     simp [← getOpType!_eq_getOpType, opType]
 
 theorem OperationPtr.Verified.llvm_or {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .or) :
     op.IsVerifiedIntegerBinop ctx ∨ op.IsVerifiedLLVMVectorBinop ctx :=
-  opVerify.llvmVectorOrScalar (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
+  opVerify.llvmVectorOrScalar (bswap := false) (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
     simp [← getOpType!_eq_getOpType, opType]
 
 theorem OperationPtr.Verified.llvm_xor {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .xor) :
     op.IsVerifiedIntegerBinop ctx ∨ op.IsVerifiedLLVMVectorBinop ctx :=
-  opVerify.llvmVectorOrScalar (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
+  opVerify.llvmVectorOrScalar (bswap := false) (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
     simp [← getOpType!_eq_getOpType, opType]
 
 /--
@@ -863,183 +874,145 @@ theorem OperationPtr.Verified.llvm_mlir__constant {op : OperationPtr} {opInBound
 
 theorem OperationPtr.Verified.llvm_intr__smax {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .intr__smax) :
-    op.IsVerifiedIntegerBinop ctx := OperationPtr.Verified.integerBinop opVerify <| by
-  simp [← getOpType!_eq_getOpType, opType]
+    op.IsVerifiedIntegerBinop ctx ∨ op.IsVerifiedLLVMVectorBinop ctx :=
+  opVerify.llvmVectorOrScalar (bswap := false)
+    (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
+      simp [← getOpType!_eq_getOpType, opType]
 
 theorem OperationPtr.Verified.llvm_intr__smin {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .intr__smin) :
-    op.IsVerifiedIntegerBinop ctx := OperationPtr.Verified.integerBinop opVerify <| by
-  simp [← getOpType!_eq_getOpType, opType]
+    op.IsVerifiedIntegerBinop ctx ∨ op.IsVerifiedLLVMVectorBinop ctx :=
+  opVerify.llvmVectorOrScalar (bswap := false)
+    (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
+      simp [← getOpType!_eq_getOpType, opType]
 
 theorem OperationPtr.Verified.llvm_intr__umax {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .intr__umax) :
-    op.IsVerifiedIntegerBinop ctx := OperationPtr.Verified.integerBinop opVerify <| by
-  simp [← getOpType!_eq_getOpType, opType]
+    op.IsVerifiedIntegerBinop ctx ∨ op.IsVerifiedLLVMVectorBinop ctx :=
+  opVerify.llvmVectorOrScalar (bswap := false)
+    (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
+      simp [← getOpType!_eq_getOpType, opType]
 
 theorem OperationPtr.Verified.llvm_intr__umin {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .intr__umin) :
-    op.IsVerifiedIntegerBinop ctx := OperationPtr.Verified.integerBinop opVerify <| by
-  simp [← getOpType!_eq_getOpType, opType]
+    op.IsVerifiedIntegerBinop ctx ∨ op.IsVerifiedLLVMVectorBinop ctx :=
+  opVerify.llvmVectorOrScalar (bswap := false)
+    (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
+      simp [← getOpType!_eq_getOpType, opType]
 
 theorem OperationPtr.Verified.llvm_intr__usub__sat {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds)
     (opType : op.getOpType! ctx.raw = .llvm .intr__usub__sat) :
-    op.IsVerifiedIntegerBinop ctx := OperationPtr.Verified.integerBinop opVerify <| by
-  simp [← getOpType!_eq_getOpType, opType]
+    op.IsVerifiedIntegerBinop ctx ∨ op.IsVerifiedLLVMVectorBinop ctx :=
+  opVerify.llvmVectorOrScalar (bswap := false)
+    (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
+      simp [← getOpType!_eq_getOpType, opType]
 
 theorem OperationPtr.Verified.llvm_intr__uadd__sat {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds)
     (opType : op.getOpType! ctx.raw = .llvm .intr__uadd__sat) :
-    op.IsVerifiedIntegerBinop ctx := OperationPtr.Verified.integerBinop opVerify <| by
-  simp [← getOpType!_eq_getOpType, opType]
+    op.IsVerifiedIntegerBinop ctx ∨ op.IsVerifiedLLVMVectorBinop ctx :=
+  opVerify.llvmVectorOrScalar (bswap := false)
+    (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
+      simp [← getOpType!_eq_getOpType, opType]
 
 theorem OperationPtr.Verified.llvm_intr__sadd__sat {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds)
     (opType : op.getOpType! ctx.raw = .llvm .intr__sadd__sat) :
-    op.IsVerifiedIntegerBinop ctx := OperationPtr.Verified.integerBinop opVerify <| by
-  simp [← getOpType!_eq_getOpType, opType]
+    op.IsVerifiedIntegerBinop ctx ∨ op.IsVerifiedLLVMVectorBinop ctx :=
+  opVerify.llvmVectorOrScalar (bswap := false)
+    (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
+      simp [← getOpType!_eq_getOpType, opType]
 
 theorem OperationPtr.Verified.llvm_intr__ssub__sat {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds)
     (opType : op.getOpType! ctx.raw = .llvm .intr__ssub__sat) :
-    op.IsVerifiedIntegerBinop ctx := OperationPtr.Verified.integerBinop opVerify <| by
-  simp [← getOpType!_eq_getOpType, opType]
+    op.IsVerifiedIntegerBinop ctx ∨ op.IsVerifiedLLVMVectorBinop ctx :=
+  opVerify.llvmVectorOrScalar (bswap := false)
+    (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
+      simp [← getOpType!_eq_getOpType, opType]
 
 theorem OperationPtr.Verified.llvm_intr__sshl__sat {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds)
     (opType : op.getOpType! ctx.raw = .llvm .intr__sshl__sat) :
-    op.IsVerifiedIntegerBinop ctx := OperationPtr.Verified.integerBinop opVerify <| by
-  simp [← getOpType!_eq_getOpType, opType]
+    op.IsVerifiedIntegerBinop ctx ∨ op.IsVerifiedLLVMVectorBinop ctx :=
+  opVerify.llvmVectorOrScalar (bswap := false)
+    (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
+      simp [← getOpType!_eq_getOpType, opType]
 
 theorem OperationPtr.Verified.llvm_intr__ushl__sat {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds)
     (opType : op.getOpType! ctx.raw = .llvm .intr__ushl__sat) :
-    op.IsVerifiedIntegerBinop ctx := OperationPtr.Verified.integerBinop opVerify <| by
-  simp [← getOpType!_eq_getOpType, opType]
+    op.IsVerifiedIntegerBinop ctx ∨ op.IsVerifiedLLVMVectorBinop ctx :=
+  opVerify.llvmVectorOrScalar (bswap := false)
+    (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
+      simp [← getOpType!_eq_getOpType, opType]
 
-/--
-  Reduce a verified integer unary operation to a successful `verifyIntegerUnop` check.
-  The hypothesis `armReduces` says the operation's local-invariant check is exactly the
-  `verifyIntegerUnop` arm; it is discharged per operation by unfolding the dispatcher at the
-  concrete opcode.
--/
-private theorem OperationPtr.verifyIntegerUnop_ok_of_Verified {op : OperationPtr} {opInBounds}
-    (opVerify : op.Verified ctx opInBounds)
-    (armReduces : op.verifyLocalInvariants ctx opInBounds
-      = (op.checkIsNonNullIntegerType ctx opInBounds >>= fun _ =>
-          op.verifyIntegerUnop ctx opInBounds >>= fun _ => pure ())) :
-    ∃ ty, op.verifyIntegerUnop ctx opInBounds = .ok ty := by
-  rw [Verified, armReduces] at opVerify
-  replace opVerify := Except.ok_of_bind_ok opVerify
+private theorem OperationPtr.llvmUnop_ok {ctx : WfIRContext OpCode} {op : OperationPtr} {opInBounds}
+    {post : TypeAttr → Except String PUnit}
+    (h : (op.verifyIntegerUnop ctx opInBounds >>= post) = .ok ()) :
+    op.IsVerifiedIntegerUnop ctx := by
   cases hb : op.verifyIntegerUnop ctx opInBounds with
-  | ok ty => exact ⟨ty, rfl⟩
-  | error e => rw [hb] at opVerify; simp [bind, Except.bind] at opVerify
+  | ok ty => exact op.verifyIntegerUnop_eq_ok hb
+  | error e => rw [hb] at h; contradiction
 
-/-- Structural facts from the verifier for a verified `llvm.intr.bitreverse`. Its verifier arm is
-    the shared `verifyIntegerUnop >>= pure` shape, so it reduces like `ctlz`/`cttz`/`ctpop`. -/
-theorem OperationPtr.Verified.llvm_intr__bitreverse {op : OperationPtr} {opInBounds}
-    (opVerify : op.Verified ctx opInBounds)
-    (opType : op.getOpType! ctx.raw = .llvm .intr__bitreverse) :
-    op.IsVerifiedIntegerUnop ctx := by
-  obtain ⟨ty, hty⟩ := op.verifyIntegerUnop_ok_of_Verified opVerify <| by
-    simp [← getOpType!_eq_getOpType, opType]
-  exact op.verifyIntegerUnop_eq_ok hty
-
-/-- Structural facts from the verifier for a verified `llvm.intr.ctlz`. -/
-theorem OperationPtr.Verified.llvm_intr__ctlz {op : OperationPtr} {opInBounds}
-    (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .intr__ctlz) :
-    op.IsVerifiedIntegerUnop ctx := by
-  obtain ⟨ty, hty⟩ := op.verifyIntegerUnop_ok_of_Verified opVerify <| by
-    simp [← getOpType!_eq_getOpType, opType]
-  exact op.verifyIntegerUnop_eq_ok hty
-
-/-- Structural facts from the verifier for a verified `llvm.intr.cttz`. -/
-theorem OperationPtr.Verified.llvm_intr__cttz {op : OperationPtr} {opInBounds}
-    (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .intr__cttz) :
-    op.IsVerifiedIntegerUnop ctx := by
-  obtain ⟨ty, hty⟩ := op.verifyIntegerUnop_ok_of_Verified opVerify <| by
-    simp [← getOpType!_eq_getOpType, opType]
-  exact op.verifyIntegerUnop_eq_ok hty
-
-/-- Structural facts from the verifier for a verified `llvm.intr.ctpop`. -/
-theorem OperationPtr.Verified.llvm_intr__ctpop {op : OperationPtr} {opInBounds}
-    (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .intr__ctpop) :
-    op.IsVerifiedIntegerUnop ctx := by
-  obtain ⟨ty, hty⟩ := op.verifyIntegerUnop_ok_of_Verified opVerify <| by
-    simp [← getOpType!_eq_getOpType, opType]
-  exact op.verifyIntegerUnop_eq_ok hty
-
-
-/-- Structural facts from the verifier for a verified `llvm.intr.abs`. Its verifier arm is exactly
-    the shared `verifyIntegerUnop >>= pure` shape (the `is_int_min_poison` property is not checked
-    structurally), so it reduces like the `ctlz`/`cttz`/`ctpop` lemmas. -/
 theorem OperationPtr.Verified.llvm_intr__abs {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .intr__abs) :
-    op.IsVerifiedIntegerUnop ctx := by
-  obtain ⟨ty, hty⟩ := op.verifyIntegerUnop_ok_of_Verified opVerify <| by
-    simp [← getOpType!_eq_getOpType, opType]
-  exact op.verifyIntegerUnop_eq_ok hty
+    op.IsVerifiedIntegerUnop ctx ∨ op.IsVerifiedLLVMVectorOp ctx 1 :=
+  opVerify.llvmVectorOrScalar (bswap := false)
+    (OperationPtr.llvmUnop_ok (opInBounds := opInBounds) (post := fun _ => pure ())) <| by
+      simp [← getOpType!_eq_getOpType, opType]
 
+theorem OperationPtr.Verified.llvm_intr__bitreverse {op : OperationPtr} {opInBounds}
+    (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .intr__bitreverse) :
+    op.IsVerifiedIntegerUnop ctx ∨ op.IsVerifiedLLVMVectorOp ctx 1 :=
+  opVerify.llvmVectorOrScalar (bswap := false)
+    (OperationPtr.llvmUnop_ok (opInBounds := opInBounds) (post := fun _ => pure ())) <| by
+      simp [← getOpType!_eq_getOpType, opType]
 
-/-- Structural facts from the verifier for a verified `llvm.intr.bswap`. Unlike the other unary
-    intrinsics, `bswap`'s verifier arm performs an extra bitwidth check *after* the shared
-    `verifyIntegerUnop`, so it is not exactly the `verifyIntegerUnop >>= pure` shape; we extract
-    the successful `verifyIntegerUnop` by hand from the leading bind. -/
+theorem OperationPtr.Verified.llvm_intr__ctlz {op : OperationPtr} {opInBounds}
+    (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .intr__ctlz) :
+    op.IsVerifiedIntegerUnop ctx ∨ op.IsVerifiedLLVMVectorOp ctx 1 :=
+  opVerify.llvmVectorOrScalar (bswap := false)
+    (OperationPtr.llvmUnop_ok (opInBounds := opInBounds) (post := fun _ => pure ())) <| by
+      simp [← getOpType!_eq_getOpType, opType]
+
+theorem OperationPtr.Verified.llvm_intr__cttz {op : OperationPtr} {opInBounds}
+    (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .intr__cttz) :
+    op.IsVerifiedIntegerUnop ctx ∨ op.IsVerifiedLLVMVectorOp ctx 1 :=
+  opVerify.llvmVectorOrScalar (bswap := false)
+    (OperationPtr.llvmUnop_ok (opInBounds := opInBounds) (post := fun _ => pure ())) <| by
+      simp [← getOpType!_eq_getOpType, opType]
+
+theorem OperationPtr.Verified.llvm_intr__ctpop {op : OperationPtr} {opInBounds}
+    (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .intr__ctpop) :
+    op.IsVerifiedIntegerUnop ctx ∨ op.IsVerifiedLLVMVectorOp ctx 1 :=
+  opVerify.llvmVectorOrScalar (bswap := false)
+    (OperationPtr.llvmUnop_ok (opInBounds := opInBounds) (post := fun _ => pure ())) <| by
+      simp [← getOpType!_eq_getOpType, opType]
+
 theorem OperationPtr.Verified.llvm_intr__bswap {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .intr__bswap) :
-    op.IsVerifiedIntegerUnop ctx := by
-  rw [Verified] at opVerify
-  simp only [verifyLocalInvariants, HasOpInfo.verifyLocalInvariants, OpCode.verifyLocalInvariants,
-    Llvm.verifyLocalInvariants, ← getOpType!_eq_getOpType, opType] at opVerify
-  replace opVerify := Except.ok_of_bind_ok opVerify
-  simp only [bind, Except.bind] at opVerify
-  obtain ⟨ty, hty⟩ : ∃ ty, op.verifyIntegerUnop ctx opInBounds = .ok ty := by
-    cases hb : op.verifyIntegerUnop ctx opInBounds with
-    | ok ty => exact ⟨ty, rfl⟩
-    | error e => rw [hb] at opVerify; simp at opVerify
-  exact op.verifyIntegerUnop_eq_ok hty
+    op.IsVerifiedIntegerUnop ctx ∨ op.IsVerifiedLLVMVectorOp ctx 1 := by
+  have dispatch := opVerify
+  simp only [Verified, verifyLocalInvariants, HasOpInfo.verifyLocalInvariants,
+    OpCode.verifyLocalInvariants, Llvm.verifyLocalInvariants, ← getOpType!_eq_getOpType, opType] at dispatch
+  replace dispatch := Except.ok_of_bind_ok dispatch
+  exact OperationPtr.verifyLLVMVectorOrScalar_ok dispatch OperationPtr.llvmUnop_ok
 
-/--
-  Reduce a verified integer ternary operation to a successful `verifyIntegerTernop` check.
-  `armReduces` says the operation's local-invariant check is exactly the `verifyIntegerTernop`
-  arm; it is discharged per operation by unfolding the dispatcher at the concrete opcode.
--/
-private theorem OperationPtr.verifyIntegerTernop_ok_of_Verified {op : OperationPtr} {opInBounds}
-    (opVerify : op.Verified ctx opInBounds)
-    (armReduces : op.verifyLocalInvariants ctx opInBounds
-      = (op.checkIsNonNullIntegerType ctx opInBounds >>= fun _ =>
-          op.verifyIntegerTernop ctx opInBounds >>= fun _ => pure ())) :
-    op.verifyIntegerTernop ctx opInBounds = .ok () := by
-  rw [Verified, armReduces] at opVerify
-  replace opVerify := Except.ok_of_bind_ok opVerify
-  cases hb : op.verifyIntegerTernop ctx opInBounds with
-  | ok u => rfl
-  | error e => rw [hb] at opVerify; simp [bind, Except.bind] at opVerify
-
-/--
-  Every integer ternary operation's `Verified.*` lemma reduces to this: given a verified operation
-  whose local-invariant check is the `verifyIntegerTernop` arm, it satisfies
-  `IsVerifiedIntegerTernop`.
--/
-private theorem OperationPtr.Verified.integerTernop {op : OperationPtr} {opInBounds}
-    (opVerify : op.Verified ctx opInBounds)
-    (armReduces : op.verifyLocalInvariants ctx opInBounds
-      = (op.checkIsNonNullIntegerType ctx opInBounds >>= fun _ =>
-          op.verifyIntegerTernop ctx opInBounds >>= fun _ => pure ())) :
-    op.IsVerifiedIntegerTernop ctx :=
-  op.verifyIntegerTernop_eq_ok <| op.verifyIntegerTernop_ok_of_Verified opVerify armReduces
-
-/-- Structural facts from the verifier for a verified `llvm.intr.fshl`. -/
 theorem OperationPtr.Verified.llvm_intr__fshl {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .intr__fshl) :
-    op.IsVerifiedIntegerTernop ctx := OperationPtr.Verified.integerTernop opVerify <| by
-  simp [← getOpType!_eq_getOpType, opType]
+    op.IsVerifiedIntegerTernop ctx ∨ op.IsVerifiedLLVMVectorOp ctx 3 :=
+  opVerify.llvmVectorOrScalar (bswap := false)
+    (OperationPtr.verifyIntegerTernop_eq_ok (opInBounds := opInBounds)) <| by
+      simp [← getOpType!_eq_getOpType, opType]
 
-/-- Structural facts from the verifier for a verified `llvm.intr.fshr`. -/
 theorem OperationPtr.Verified.llvm_intr__fshr {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .intr__fshr) :
-    op.IsVerifiedIntegerTernop ctx := OperationPtr.Verified.integerTernop opVerify <| by
-  simp [← getOpType!_eq_getOpType, opType]
+    op.IsVerifiedIntegerTernop ctx ∨ op.IsVerifiedLLVMVectorOp ctx 3 :=
+  opVerify.llvmVectorOrScalar (bswap := false)
+    (OperationPtr.verifyIntegerTernop_eq_ok (opInBounds := opInBounds)) <| by
+      simp [← getOpType!_eq_getOpType, opType]
 
 private theorem OperationPtr.Verified.llvmIntegerExt {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds)
@@ -1076,61 +1049,65 @@ theorem OperationPtr.Verified.llvm_zext {op : OperationPtr} {opInBounds}
 theorem OperationPtr.Verified.llvm_add {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .add) :
     op.IsVerifiedIntegerBinop ctx ∨ op.IsVerifiedLLVMVectorBinop ctx :=
-  opVerify.llvmVectorOrScalar (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
+  opVerify.llvmVectorOrScalar (bswap := false) (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
     simp [← getOpType!_eq_getOpType, opType]
 
 theorem OperationPtr.Verified.llvm_sub {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .sub) :
     op.IsVerifiedIntegerBinop ctx ∨ op.IsVerifiedLLVMVectorBinop ctx :=
-  opVerify.llvmVectorOrScalar (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
+  opVerify.llvmVectorOrScalar (bswap := false) (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
     simp [← getOpType!_eq_getOpType, opType]
 
 theorem OperationPtr.Verified.llvm_ashr {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .ashr) :
     op.IsVerifiedIntegerBinop ctx ∨ op.IsVerifiedLLVMVectorBinop ctx :=
-  opVerify.llvmVectorOrScalar (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
+  opVerify.llvmVectorOrScalar (bswap := false) (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
     simp [← getOpType!_eq_getOpType, opType]
 
 theorem OperationPtr.Verified.llvm_mul {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .mul) :
     op.IsVerifiedIntegerBinop ctx ∨ op.IsVerifiedLLVMVectorBinop ctx :=
-  opVerify.llvmVectorOrScalar (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
+  opVerify.llvmVectorOrScalar (bswap := false) (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
     simp [← getOpType!_eq_getOpType, opType]
 
 theorem OperationPtr.Verified.llvm_intr__smulh {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds)
     (opType : op.getOpType! ctx.raw = .llvm .intr__smulh) :
-    op.IsVerifiedIntegerBinop ctx := OperationPtr.Verified.integerBinop opVerify <| by
-  simp [← getOpType!_eq_getOpType, opType]
+    op.IsVerifiedIntegerBinop ctx ∨ op.IsVerifiedLLVMVectorBinop ctx :=
+  opVerify.llvmVectorOrScalar (bswap := false)
+    (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
+      simp [← getOpType!_eq_getOpType, opType]
 
 theorem OperationPtr.Verified.llvm_intr__umulh {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds)
     (opType : op.getOpType! ctx.raw = .llvm .intr__umulh) :
-    op.IsVerifiedIntegerBinop ctx := OperationPtr.Verified.integerBinop opVerify <| by
-  simp [← getOpType!_eq_getOpType, opType]
+    op.IsVerifiedIntegerBinop ctx ∨ op.IsVerifiedLLVMVectorBinop ctx :=
+  opVerify.llvmVectorOrScalar (bswap := false)
+    (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
+      simp [← getOpType!_eq_getOpType, opType]
 
 theorem OperationPtr.Verified.llvm_sdiv {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .sdiv) :
     op.IsVerifiedIntegerBinop ctx ∨ op.IsVerifiedLLVMVectorBinop ctx :=
-  opVerify.llvmVectorOrScalar (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
+  opVerify.llvmVectorOrScalar (bswap := false) (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
     simp [← getOpType!_eq_getOpType, opType]
 
 theorem OperationPtr.Verified.llvm_udiv {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .udiv) :
     op.IsVerifiedIntegerBinop ctx ∨ op.IsVerifiedLLVMVectorBinop ctx :=
-  opVerify.llvmVectorOrScalar (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
+  opVerify.llvmVectorOrScalar (bswap := false) (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
     simp [← getOpType!_eq_getOpType, opType]
 
 theorem OperationPtr.Verified.llvm_srem {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .srem) :
     op.IsVerifiedIntegerBinop ctx ∨ op.IsVerifiedLLVMVectorBinop ctx :=
-  opVerify.llvmVectorOrScalar (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
+  opVerify.llvmVectorOrScalar (bswap := false) (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
     simp [← getOpType!_eq_getOpType, opType]
 
 theorem OperationPtr.Verified.llvm_urem {op : OperationPtr} {opInBounds}
     (opVerify : op.Verified ctx opInBounds) (opType : op.getOpType! ctx.raw = .llvm .urem) :
     op.IsVerifiedIntegerBinop ctx ∨ op.IsVerifiedLLVMVectorBinop ctx :=
-  opVerify.llvmVectorOrScalar (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
+  opVerify.llvmVectorOrScalar (bswap := false) (OperationPtr.verifyIntegerBinop_eq_ok (opInBounds := opInBounds)) <| by
     simp [← getOpType!_eq_getOpType, opType]
 
 /- Verified ModArith Op Lemmas -/
@@ -1292,13 +1269,25 @@ theorem IsFromVerifiedOp.llvm_icmp_resultType {operandTypes : Array TypeAttr}
       grind
     · contradiction
 
+private theorem llvmUnopTypes {op : OperationPtr} {operandType resultType : TypeAttr}
+    (h : op.IsVerifiedIntegerUnop ctx ∨ op.IsVerifiedLLVMVectorOp ctx 1)
+    (hops : op.getOperandTypes! ctx.raw = #[operandType])
+    (hres : op.getResultTypes! ctx.raw = #[resultType]) : operandType = resultType := by
+  rcases h with scalar | ⟨v, _, _, _, _, _, operands, result⟩
+  · exact scalar.operandType_eq_resultType hops hres
+  · rw [hops] at operands
+    rw [hres] at result
+    change #[operandType] = #[.of VectorType v] at operands
+    simp at operands result
+    exact operands.trans result.symm
+
 /-- The result of a verified `llvm.intr.ctlz` has the type of its operand. -/
 theorem IsFromVerifiedOp.llvm_intr__ctlz_operandType_eq_resultType
     {operandType resultType : TypeAttr} {props : propertiesOf (OpCode.llvm .intr__ctlz)}
     (h : IsFromVerifiedOp (.llvm .intr__ctlz) #[operandType] #[resultType] props) :
     operandType = resultType := by
   obtain ⟨ctx, op, hin, hverified, hop, hops, hres, -⟩ := h
-  exact (hverified.llvm_intr__ctlz hop).operandType_eq_resultType hops hres
+  exact llvmUnopTypes (hverified.llvm_intr__ctlz hop) hops hres
 
 /-- The result of a verified `llvm.intr.cttz` has the type of its operand. -/
 theorem IsFromVerifiedOp.llvm_intr__cttz_operandType_eq_resultType
@@ -1306,7 +1295,7 @@ theorem IsFromVerifiedOp.llvm_intr__cttz_operandType_eq_resultType
     (h : IsFromVerifiedOp (.llvm .intr__cttz) #[operandType] #[resultType] props) :
     operandType = resultType := by
   obtain ⟨ctx, op, hin, hverified, hop, hops, hres, -⟩ := h
-  exact (hverified.llvm_intr__cttz hop).operandType_eq_resultType hops hres
+  exact llvmUnopTypes (hverified.llvm_intr__cttz hop) hops hres
 
 /-- The result of a verified `llvm.intr.ctpop` has the type of its operand. -/
 theorem IsFromVerifiedOp.llvm_intr__ctpop_operandType_eq_resultType
@@ -1314,7 +1303,7 @@ theorem IsFromVerifiedOp.llvm_intr__ctpop_operandType_eq_resultType
     (h : IsFromVerifiedOp (.llvm .intr__ctpop) #[operandType] #[resultType] props) :
     operandType = resultType := by
   obtain ⟨ctx, op, hin, hverified, hop, hops, hres, -⟩ := h
-  exact (hverified.llvm_intr__ctpop hop).operandType_eq_resultType hops hres
+  exact llvmUnopTypes (hverified.llvm_intr__ctpop hop) hops hres
 
 end
 end Veir

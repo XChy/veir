@@ -6,6 +6,7 @@ public import Veir.IR.OpInfo
 public import Veir.Interfaces.ControlFlowInterfaces
 public import Veir.Verifier.Basic
 public import Veir.Dialects.LLVM.Properties
+public import Veir.Dialects.LLVM.PointerOps
 public import Veir.Dialects.Cf.Properties
 public import Veir.ConstantMaterialization
 public import Veir.Interpreter.RuntimeValue.Basic
@@ -55,7 +56,15 @@ inductive Llvm where
 | intr__fshl
 | intr__fshr
 | intr__assume
+| intr__vector__reduce__add
+| intr__vector__reduce__mul
+| intr__vector__reduce__and
 | intr__vector__reduce__or
+| intr__vector__reduce__xor
+| intr__vector__reduce__smax
+| intr__vector__reduce__smin
+| intr__vector__reduce__umax
+| intr__vector__reduce__umin
 | mul
 | sdiv
 | udiv
@@ -491,7 +500,15 @@ def Llvm.getEffects (op : Llvm) (props : Llvm.propertiesOf op) : MemoryEffects :
   | .intr__smax, _ | .intr__smin, _ | .intr__umax, _ | .intr__umin, _
   | .intr__scmp, _ | .intr__ucmp, _
   | .intr__abs, _
+  | .intr__vector__reduce__add, _
+  | .intr__vector__reduce__mul, _
+  | .intr__vector__reduce__and, _
   | .intr__vector__reduce__or, _
+  | .intr__vector__reduce__xor, _
+  | .intr__vector__reduce__smax, _
+  | .intr__vector__reduce__smin, _
+  | .intr__vector__reduce__umax, _
+  | .intr__vector__reduce__umin, _
   | .intr__sadd__sat, _ | .intr__uadd__sat, _
   | .intr__ssub__sat, _ | .intr__usub__sat, _
   | .intr__sshl__sat, _ | .intr__ushl__sat, _
@@ -561,7 +578,15 @@ def Llvm.propagatesPoison : Llvm → Bool
   | .intr__bitreverse | .intr__fshl | .intr__fshr
   | .intr__smax | .intr__smin | .intr__umax | .intr__umin | .intr__abs
   | .intr__scmp | .intr__ucmp
+  | .intr__vector__reduce__add
+  | .intr__vector__reduce__mul
+  | .intr__vector__reduce__and
   | .intr__vector__reduce__or
+  | .intr__vector__reduce__xor
+  | .intr__vector__reduce__smax
+  | .intr__vector__reduce__smin
+  | .intr__vector__reduce__umax
+  | .intr__vector__reduce__umin
   | .intr__sadd__sat | .intr__uadd__sat | .intr__ssub__sat | .intr__usub__sat
   | .intr__sshl__sat | .intr__ushl__sat
   | .intr__smulh | .intr__umulh
@@ -794,19 +819,22 @@ def OperationPtr.verifyLLVMReturnTypes {OpInfo : Type} [IsOpCode OpInfo]
   | some .mlir__alias => op.verifyLLVMAliasReturnTypes ctx opIn
   | _ => badEnclosure
 
-/-- Integer vector binops require identical operand and result types, including
-the shape and scalable dimensions. Scalar shifts retain their byte rules. -/
+/-- Elementwise integer operations require identical operand and result types,
+including the shape and scalable dimensions. -/
 def OperationPtr.verifyLLVMVectorOrScalar {OpInfo : Type} [IsOpCode OpInfo]
     (op : OperationPtr) (ctx : WfIRContext OpInfo) (opIn : op.InBounds ctx.raw)
-    (scalar : Unit → Except String PUnit) : Except String PUnit := do
+    (scalar : Unit → Except String PUnit) (arity : Nat := 2) (bswap : Bool := false) :
+    Except String PUnit := do
   let [⟨.vectorType v, _⟩] := (op.getResultTypes! ctx.raw).toList | scalar ()
-  op.verifyPlainOpCounts ctx opIn 2 1
+  op.verifyPlainOpCounts ctx opIn arity 1
   let some (w, n) := RuntimeValue.vectorLanes? v 1
     | throw "Expected a one-dimensional integer vector"
   if w = 0 ∨ n = 0 then throw "Expected nonzero vector length and integer width"
   let ty : TypeAttr := .of VectorType v
-  if op.getOperandTypes! ctx.raw ≠ #[ty, ty] then
-    throw "Expected both operands to match the integer vector result type"
+  if bswap && w % 16 != 0 then throw "Expected bswap element width to be a multiple of 16"
+  if op.getOperandTypes! ctx.raw ≠ Array.replicate arity ty then
+    if arity = 2 then throw "Expected both operands to match the integer vector result type"
+    else throw "Expected all operands to match the integer vector result type"
 
 def OperationPtr.verifyLLVMShift {OpInfo : Type} [IsOpCode OpInfo]
     (op : OperationPtr) (ctx : WfIRContext OpInfo)
@@ -842,6 +870,14 @@ def OperationPtr.verifyLLVMThreeWayCmp {OpInfo : Type} [IsOpCode OpInfo]
     (op : OperationPtr) (ctx : WfIRContext OpInfo)
     (opIn : op.InBounds ctx.raw) : Except String PUnit := do
   op.verifyPlainOpCounts ctx opIn 2 1
+  if let [⟨.vectorType result, _⟩] := (op.getResultTypes! ctx.raw).toList then
+    let ty ← op.verifyOperandTypesMatch ctx 0 1 "Expected identical comparison operands"
+    let .vectorType v := ty.val | throw "Expected a vector operand"
+    let some (w, n) := RuntimeValue.vectorLanes? v 1 | throw "Expected an integer vector"
+    let some (dst, m) := RuntimeValue.vectorLanes? result 1 | throw "Expected an integer vector result"
+    if w = 0 || n = 0 || dst < 2 || n != m || v.isScalable != result.isScalable then
+      throw "Expected matching vector shapes and at least i2 result elements"
+    return ()
   let instrName := String.fromUTF8! (IsOpCode.name (op.getOpType ctx.raw opIn))
   ((op.getOperand! ctx.raw 0).getType! ctx.raw).verifyIntegerType
     s!"{instrName}: Expected operand 0 to have integer type"
@@ -1258,8 +1294,7 @@ def Llvm.verifyLocalInvariants {OpInfo : Type} [IsOpCode OpInfo]
   | .intr__ssub__sat | .intr__usub__sat | .intr__sshl__sat | .intr__ushl__sat
   | .intr__smulh | .intr__umulh => do
     op.checkIsNonNullIntegerType ctx opIn
-    op.verifyIntegerBinop ctx opIn
-    pure ()
+    op.verifyLLVMVectorOrScalar ctx opIn fun _ => op.verifyIntegerBinop ctx opIn
   | .intr__sadd__with__overflow | .intr__uadd__with__overflow
   | .intr__ssub__with__overflow | .intr__usub__with__overflow
   | .intr__smul__with__overflow | .intr__umul__with__overflow =>
@@ -1270,26 +1305,23 @@ def Llvm.verifyLocalInvariants {OpInfo : Type} [IsOpCode OpInfo]
   | .lshr | .shl => do
     op.checkIsNonNullIntegerType ctx opIn
     op.verifyLLVMVectorOrScalar ctx opIn fun _ => op.verifyLLVMShift ctx opIn
-  | .intr__abs => do
-    op.checkIsNonNullIntegerType ctx opIn
-    let _ ← op.verifyIntegerUnop ctx opIn
-    pure ()
   | .intr__fshl | .intr__fshr => do
     op.checkIsNonNullIntegerType ctx opIn
-    op.verifyIntegerTernop ctx opIn
-    pure ()
-  | .intr__ctlz | .intr__cttz | .intr__ctpop | .intr__bitreverse => do
+    op.verifyLLVMVectorOrScalar ctx opIn (fun _ => op.verifyIntegerTernop ctx opIn) 3
+  | .intr__abs | .intr__ctlz | .intr__cttz | .intr__ctpop | .intr__bitreverse => do
     op.checkIsNonNullIntegerType ctx opIn
-    let _ ← op.verifyIntegerUnop ctx opIn
-    pure ()
+    op.verifyLLVMVectorOrScalar ctx opIn (fun _ => do
+      let _ ← op.verifyIntegerUnop ctx opIn
+      pure ()) 1
   | .intr__bswap => do
     op.checkIsNonNullIntegerType ctx opIn
-    let operandType ← op.verifyIntegerUnop ctx opIn
-    let .integerType intType := operandType.val
-      | throw "llvm.intr.bswap: Expected operand 0 to have integer type"
-    if intType.bitwidth ∉ [16, 32, 64] then
-      throw "llvm.intr.bswap: bitwidth must be 16, 32, or 64"
-    pure ()
+    op.verifyLLVMVectorOrScalar ctx opIn (fun _ => do
+      let operandType ← op.verifyIntegerUnop ctx opIn
+      let .integerType intType := operandType.val
+        | throw "llvm.intr.bswap: Expected operand 0 to have integer type"
+      if intType.bitwidth ∉ [16, 32, 64] then
+        throw "llvm.intr.bswap: bitwidth must be 16, 32, or 64"
+      pure ()) 1 true
   | .icmp => do
     op.checkIsNonNullIntegerType ctx opIn
     if let [⟨.vectorType v, _⟩] := (op.getResultTypes! ctx.raw).toList then
@@ -1495,7 +1527,15 @@ def Llvm.verifyLocalInvariants {OpInfo : Type} [IsOpCode OpInfo]
     match props.ordering with
     | .acquire | .release | .acq_rel | .seq_cst => pure ()
     | _ => throw "llvm.fence: can be given only acquire, release, acq_rel and seq_cst orderings"
-  | .intr__vector__reduce__or => do
+  | .intr__vector__reduce__add
+  | .intr__vector__reduce__mul
+  | .intr__vector__reduce__and
+  | .intr__vector__reduce__or
+  | .intr__vector__reduce__xor
+  | .intr__vector__reduce__smax
+  | .intr__vector__reduce__smin
+  | .intr__vector__reduce__umax
+  | .intr__vector__reduce__umin => do
     op.checkIsNonNullIntegerType ctx opIn
     op.verifyPlainOpCounts ctx opIn 1 1
     let operandType := (op.getOperand! ctx.raw 0).getType! ctx.raw
@@ -1512,6 +1552,8 @@ def Llvm.verifyLocalInvariants {OpInfo : Type} [IsOpCode OpInfo]
   | .getelementptr => do
     op.checkIsNonNullIntegerType ctx opIn
     let props := op.getProperties! ctx.raw Llvm.getelementptr
+    if props.noWrapFlags.value < 0 || props.noWrapFlags.value > 7 then
+      throw "Invalid getelementptr no-wrap flags"
     let dynamicCount := props.rawConstantIndices.values.filter (· == -2147483648) |>.size
     if op.getNumOperands ctx.raw opIn ≠ 1 + dynamicCount then
       throw s!"Expected {1 + dynamicCount} operands"
@@ -1667,11 +1709,36 @@ def Llvm.materializeConstant {OpInfo : Type} [HasOpInfo OpInfo] [HasDialect OpIn
     if type = floatType then some (.of Llvm.mlir__poison ()) else none
   | _, _ => none
 
+/-- Pack integer lanes in little-endian order. Track poison separately, so
+each destination lane is poisoned exactly when it overlaps a poison lane. -/
+def Llvm.repackInts {w : Nat} (xs : Array (LLVM.Int w)) (dst n : Nat) :
+    Option (Array (LLVM.Int dst)) := do
+  guard (dst > 0 && n > 0 && w * xs.size == dst * n)
+  let (bits, mask) := xs.foldr (init := ((0, 0) : Nat × Nat)) fun x (bits, mask) =>
+    match x with
+    | .val v => ((bits <<< w) ||| v.toNat, mask <<< w)
+    | .poison => (bits <<< w, (mask <<< w) ||| (2 ^ w - 1))
+  return Array.ofFn fun i : Fin n =>
+    let shift := i.val * dst
+    if BitVec.ofNat dst (mask >>> shift) != 0 then .poison
+    else .val (BitVec.ofNat dst (bits >>> shift))
+
+def Llvm.castToVec {w : Nat} (xs : Array (LLVM.Int w)) (v : VectorType) :
+    Option RuntimeValue := do
+  guard (!v.isScalable)
+  let (dst, n) ← RuntimeValue.vectorLanes? v 1
+  return .vec dst (← repackInts xs dst n)
+
 /-- `llvm.bitcast` of `val` to `type`, which reinterprets its bits. -/
 @[single_eq]
 def Llvm.bitcastValue (mem : MemoryState) (val : RuntimeValue) (type : Attribute) :
     Interp RuntimeValue :=
   match val, type with
+  | .int _ x, .vectorType v => do return ← castToVec #[x] v
+  | .vec _ xs, .vectorType v => do return ← castToVec xs v
+  | .vec _ xs, .integerType t => do
+    let #[x] ← repackInts xs t.bitwidth 1 | none
+    return .int t.bitwidth x
   | .int bw1 _, .integerType ⟨bw2, _⟩ =>
       if bw1 ≠ bw2 then .fail none else .ok (val)
   | .int bw1 val', .byteType ⟨bw2⟩ =>
@@ -1731,6 +1798,49 @@ def Llvm.intBinop (operands : Array RuntimeValue) (mem : MemoryState)
     return (#[.vec w lanes], mem, none)
   | _ => none
 
+@[expose]
+def Llvm.intUnop (operands : Array RuntimeValue) (mem : MemoryState)
+    (eval : ∀ {w}, LLVM.Int w → LLVM.Int w) :
+    Interp (Array RuntimeValue × MemoryState × Option ControlFlowAction) := do
+  match operands.toList with
+  | [.int w x] => return (#[.int w (eval x)], mem, none)
+  | [.vec w xs] => return (#[.vec w (xs.map eval)], mem, none)
+  | _ => none
+
+/-- Handle wider vector elements in addition to the scalar bswap widths. -/
+def Llvm.swapLane {w : Nat} (x : LLVM.Int w) : LLVM.Int w := Id.run do
+  let .val v := x | return .poison
+  let mut out := 0
+  for i in [0:w / 8] do
+    out := (out <<< 8) ||| ((v.toNat >>> (8 * i)) &&& 255)
+  return .val (BitVec.ofNat w out)
+
+@[expose]
+def Llvm.intTernop (operands : Array RuntimeValue) (mem : MemoryState)
+    (eval : ∀ {w}, LLVM.Int w → LLVM.Int w → LLVM.Int w → LLVM.Int w) :
+    Interp (Array RuntimeValue × MemoryState × Option ControlFlowAction) := do
+  match operands.toList with
+  | [.int w a, .int u b, .int v c] =>
+    if h : u ≠ w then none else
+    if k : v ≠ w then none else
+    return (#[.int w (eval a (b.cast (by omega)) (c.cast (by omega)))], mem, none)
+  | [.vec w xs, .vec u ys, .vec v zs] =>
+    if h : u ≠ w then none else
+    if k : v ≠ w then none else
+    if xs.size != ys.size || xs.size != zs.size then none else
+    let lanes := xs.mapIdx fun i x =>
+      eval x (ys[i]!.cast (by omega)) (zs[i]!.cast (by omega))
+    return (#[.vec w lanes], mem, none)
+  | _ => none
+
+/-- A nonempty reduction starts at lane zero, including for signed extrema. -/
+def Llvm.reduceInts (operands : Array RuntimeValue) (mem : MemoryState)
+    (eval : ∀ {w}, LLVM.Int w → LLVM.Int w → LLVM.Int w) :
+    Interp (Array RuntimeValue × MemoryState × Option ControlFlowAction) := do
+  let [.vec w xs] := operands.toList | none
+  let some first := xs[0]? | none
+  return (#[.int w (xs.foldl eval first 1)], mem, none)
+
 /-- Check the result shape before mapping a width-changing cast over the lanes. -/
 @[expose]
 def Llvm.vectorCastWidth? (types : Array TypeAttr) (lanes : Nat) : Option Nat := do
@@ -1738,6 +1848,15 @@ def Llvm.vectorCastWidth? (types : Array TypeAttr) (lanes : Nat) : Option Nat :=
   let .integerType ty := v.elementType | none
   guard (ty.bitwidth != 0 && RuntimeValue.vecConforms ty.bitwidth lanes v)
   return ty.bitwidth
+
+def Llvm.vectorThreeWayCmp (types : Array TypeAttr) (operands : Array RuntimeValue)
+    (eval : ∀ {w}, LLVM.Int w → LLVM.Int w → (dst : Nat) → LLVM.Int dst) :
+    Option RuntimeValue := do
+  let [.vec w xs, .vec u ys] := operands.toList | none
+  let dst ← vectorCastWidth? types xs.size
+  if h : u ≠ w then none else
+  guard (dst ≥ 2 && xs.size == ys.size)
+  return .vec dst (Array.zipWith (fun x y => eval x (y.cast (by omega)) dst) xs ys)
 
 @[expose, single_eq]
 def Llvm.interpretOp' (opType : Veir.Llvm) (properties : propertiesOf opType)
@@ -1823,62 +1942,40 @@ def Llvm.interpretOp' (opType : Veir.Llvm) (properties : propertiesOf opType)
     return (#[.byte bw result tags], mem, none)
   | .ashr =>
     Llvm.intBinop operands mem (fun x y => LLVM.Int.ashr x y properties.exact)
-  | .intr__fshl => do
-    let [.int bw a, .int bw' b, .int bw'' c] := operands.toList | none
-    if h: bw' ≠ bw then none else
-    if h'': bw'' ≠ bw then none else
-    let b := b.cast (by simp at h; exact h)
-    let c := c.cast (by simp at h''; exact h'')
-    return (#[.int bw (LLVM.Int.fshl a b c)], mem, none)
-  | .intr__fshr => do
-    let [.int bw a, .int bw' b, .int bw'' c] := operands.toList | none
-    if h: bw' ≠ bw then none else
-    if h'': bw'' ≠ bw then none else
-    let b := b.cast (by simp at h; exact h)
-    let c := c.cast (by simp at h''; exact h'')
-    return (#[.int bw (LLVM.Int.fshr a b c)], mem, none)
-  | .intr__ctlz => do
-    let [.int bw x] := operands.toList | none
-    return (#[.int bw (LLVM.Int.ctlz x properties.is_zero_poison)], mem, none)
-  | .intr__cttz => do
-    let [.int bw x] := operands.toList | none
-    return (#[.int bw (LLVM.Int.cttz x properties.is_zero_poison)], mem, none)
-  | .intr__ctpop => do
-    let [.int bw x] := operands.toList | none
-    return (#[.int bw (LLVM.Int.ctpop x)], mem, none)
+  | .intr__fshl => intTernop operands mem LLVM.Int.fshl
+  | .intr__fshr => intTernop operands mem LLVM.Int.fshr
+  | .intr__ctlz => intUnop operands mem (fun x => x.ctlz properties.is_zero_poison)
+  | .intr__cttz => intUnop operands mem (fun x => x.cttz properties.is_zero_poison)
+  | .intr__ctpop => intUnop operands mem LLVM.Int.ctpop
   | .intr__bswap => do
+    if let [.vec w xs] := operands.toList then
+      if w = 0 || w % 16 != 0 then none else
+      return (#[.vec w (xs.map swapLane)], mem, none)
     let [.int bw x] := operands.toList | none
     return (#[.int bw (LLVM.Int.bswap x)], mem, none)
-  | .intr__bitreverse => do
-    let [.int bw x] := operands.toList | none
-    return (#[.int bw (LLVM.Int.bitreverse x)], mem, none)
+  | .intr__bitreverse => intUnop operands mem LLVM.Int.bitreverse
+  | .intr__vector__reduce__add => reduceInts operands mem (fun x y => LLVM.Int.add x y)
+  | .intr__vector__reduce__mul => reduceInts operands mem (fun x y => LLVM.Int.mul x y)
+  | .intr__vector__reduce__and => reduceInts operands mem (fun x y => LLVM.Int.and x y)
+  | .intr__vector__reduce__or => reduceInts operands mem (fun x y => LLVM.Int.or x y)
+  | .intr__vector__reduce__xor => reduceInts operands mem (fun x y => LLVM.Int.xor x y)
+  | .intr__vector__reduce__smax => reduceInts operands mem (fun x y => LLVM.Int.smax x y)
+  | .intr__vector__reduce__smin => reduceInts operands mem (fun x y => LLVM.Int.smin x y)
+  | .intr__vector__reduce__umax => reduceInts operands mem (fun x y => LLVM.Int.umax x y)
+  | .intr__vector__reduce__umin => reduceInts operands mem (fun x y => LLVM.Int.umin x y)
   | .and =>
     Llvm.intBinop operands mem LLVM.Int.and
   | .or =>
     Llvm.intBinop operands mem (fun x y => LLVM.Int.or x y properties.disjoint)
   | .xor =>
     Llvm.intBinop operands mem LLVM.Int.xor
-  | .intr__smax => do
-    let [.int bw lhs, .int bw' rhs] := operands.toList | none
-    if h: bw' ≠ bw then none else
-    let rhs := rhs.cast (by simp at h; exact h)
-    return (#[.int bw (LLVM.Int.smax lhs rhs)], mem, none)
-  | .intr__smin => do
-    let [.int bw lhs, .int bw' rhs] := operands.toList | none
-    if h: bw' ≠ bw then none else
-    let rhs := rhs.cast (by simp at h; exact h)
-    return (#[.int bw (LLVM.Int.smin lhs rhs)], mem, none)
-  | .intr__umax => do
-    let [.int bw lhs, .int bw' rhs] := operands.toList | none
-    if h: bw' ≠ bw then none else
-    let rhs := rhs.cast (by simp at h; exact h)
-    return (#[.int bw (LLVM.Int.umax lhs rhs)], mem, none)
-  | .intr__umin => do
-    let [.int bw lhs, .int bw' rhs] := operands.toList | none
-    if h: bw' ≠ bw then none else
-    let rhs := rhs.cast (by simp at h; exact h)
-    return (#[.int bw (LLVM.Int.umin lhs rhs)], mem, none)
+  | .intr__smax => intBinop operands mem LLVM.Int.smax
+  | .intr__smin => intBinop operands mem LLVM.Int.smin
+  | .intr__umax => intBinop operands mem LLVM.Int.umax
+  | .intr__umin => intBinop operands mem LLVM.Int.umin
   | .intr__scmp => do
+    if let [.vec .., .vec ..] := operands.toList then
+      return (#[← vectorThreeWayCmp resultTypes operands LLVM.Int.scmp], mem, none)
     let [.int bw lhs, .int bw' rhs] := operands.toList | none
     if h: bw' ≠ bw then none else
     let rhs := rhs.cast (by simp at h; exact h)
@@ -1886,55 +1983,23 @@ def Llvm.interpretOp' (opType : Veir.Llvm) (properties : propertiesOf opType)
     let .integerType resType := type.val | none
     return (#[.int resType.bitwidth (LLVM.Int.scmp lhs rhs resType.bitwidth)], mem, none)
   | .intr__ucmp => do
+    if let [.vec .., .vec ..] := operands.toList then
+      return (#[← vectorThreeWayCmp resultTypes operands LLVM.Int.ucmp], mem, none)
     let [.int bw lhs, .int bw' rhs] := operands.toList | none
     if h: bw' ≠ bw then none else
     let rhs := rhs.cast (by simp at h; exact h)
     let [type] := resultTypes.toList | none
     let .integerType resType := type.val | none
     return (#[.int resType.bitwidth (LLVM.Int.ucmp lhs rhs resType.bitwidth)], mem, none)
-  | .intr__abs => do
-    let [.int bw x] := operands.toList | none
-    return (#[.int bw (LLVM.Int.abs x properties.is_int_min_poison)], mem, none)
-  | .intr__sadd__sat => do
-    let [.int bw lhs, .int bw' rhs] := operands.toList | none
-    if h: bw' ≠ bw then none else
-    let rhs := rhs.cast (by simp at h; exact h)
-    return (#[.int bw (LLVM.Int.saddSat lhs rhs)], mem, none)
-  | .intr__uadd__sat => do
-    let [.int bw lhs, .int bw' rhs] := operands.toList | none
-    if h: bw' ≠ bw then none else
-    let rhs := rhs.cast (by simp at h; exact h)
-    return (#[.int bw (LLVM.Int.uaddSat lhs rhs)], mem, none)
-  | .intr__ssub__sat => do
-    let [.int bw lhs, .int bw' rhs] := operands.toList | none
-    if h: bw' ≠ bw then none else
-    let rhs := rhs.cast (by simp at h; exact h)
-    return (#[.int bw (LLVM.Int.ssubSat lhs rhs)], mem, none)
-  | .intr__usub__sat => do
-    let [.int bw lhs, .int bw' rhs] := operands.toList | none
-    if h: bw' ≠ bw then none else
-    let rhs := rhs.cast (by simp at h; exact h)
-    return (#[.int bw (LLVM.Int.usubSat lhs rhs)], mem, none)
-  | .intr__sshl__sat => do
-    let [.int bw lhs, .int bw' rhs] := operands.toList | none
-    if h: bw' ≠ bw then none else
-    let rhs := rhs.cast (by simp at h; exact h)
-    return (#[.int bw (LLVM.Int.sshlSat lhs rhs)], mem, none)
-  | .intr__ushl__sat => do
-    let [.int bw lhs, .int bw' rhs] := operands.toList | none
-    if h: bw' ≠ bw then none else
-    let rhs := rhs.cast (by simp at h; exact h)
-    return (#[.int bw (LLVM.Int.ushlSat lhs rhs)], mem, none)
-  | .intr__smulh => do
-    let [.int bw lhs, .int bw' rhs] := operands.toList | none
-    if h: bw' ≠ bw then none else
-    let rhs := rhs.cast (by simp at h; exact h)
-    return (#[.int bw (LLVM.Int.smulHigh lhs rhs)], mem, none)
-  | .intr__umulh => do
-    let [.int bw lhs, .int bw' rhs] := operands.toList | none
-    if h: bw' ≠ bw then none else
-    let rhs := rhs.cast (by simp at h; exact h)
-    return (#[.int bw (LLVM.Int.umulHigh lhs rhs)], mem, none)
+  | .intr__abs => intUnop operands mem (fun x => x.abs properties.is_int_min_poison)
+  | .intr__sadd__sat => intBinop operands mem LLVM.Int.saddSat
+  | .intr__uadd__sat => intBinop operands mem LLVM.Int.uaddSat
+  | .intr__ssub__sat => intBinop operands mem LLVM.Int.ssubSat
+  | .intr__usub__sat => intBinop operands mem LLVM.Int.usubSat
+  | .intr__sshl__sat => intBinop operands mem LLVM.Int.sshlSat
+  | .intr__ushl__sat => intBinop operands mem LLVM.Int.ushlSat
+  | .intr__smulh => intBinop operands mem LLVM.Int.smulHigh
+  | .intr__umulh => intBinop operands mem LLVM.Int.umulHigh
   | .trunc => do
     let [val] := operands.toList | none
     let some resType := resultTypes[0]? | none
@@ -2133,12 +2198,19 @@ def Llvm.interpretOp' (opType : Veir.Llvm) (properties : propertiesOf opType)
     let mem ← if opType = .intr__memcpy then mem.memcpy dst src len.toNat
       else mem.memmove dst src len.toNat
     return (#[], mem, none)
+  | .intr__assume => do
+    evalAssume properties operands mem
+    return (#[], mem, none)
   | .getelementptr => do
+    -- Without flags, combining constant offsets is safe and keeps symbolic GEPs small.
+    if properties.noWrapFlags.value != 0 then
+      return (#[.addr (← evalGEP layout properties operands mem)], mem, none)
     let .addr ptr :: _ := operands.toList | none
     /- Decompose the address into a constant offset and scaled dynamic indices. -/
     let positions := GEPIndex.decode properties.rawConstantIndices.values
       ((Array.range (operands.size - 1)).map some)
-    let (offset, dynamic) ← layout.gepOffsets properties.elem_type.val positions
+    let some (offset, dynamic) := layout.gepOffsets properties.elem_type.val positions
+      | return (#[.addr (← evalGEP layout properties operands mem)], mem, none)
     let some indices := dynamic.mapM (Llvm.gepIndex operands) | none
     let .val ptr := ptr | return (#[.addr .poison], mem, none)
     let some scaled := indices.mapM (fun (idx, stride) => idx.map (· * (stride : Int)))

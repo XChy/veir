@@ -21,6 +21,7 @@ import UnitTest.Interp
 import UnitTest.RuntimeValueSimp
 import UnitTest.VectorArithmetic
 import UnitTest.VectorElements
+import UnitTest.VectorIntrinsics
 import UnitTest.VectorValue
 import UnitTest.FoldDecision
 import UnitTest.SideEffectInterfaces
@@ -37,6 +38,7 @@ import UnitTest.BoundedBitblasting.CounterExamples
 import UnitTest.DataFlowFramework.SparseConstantPropagation
 import UnitTest.MemoryLayout
 import UnitTest.AllocaChoice
+import UnitTest.PointerOps
 import UnitTest.DataLayout
 import UnitTest.RegisterStack
 import UnitTest.ResultsConform
