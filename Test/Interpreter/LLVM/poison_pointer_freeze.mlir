@@ -3,9 +3,9 @@
 // RUN: LLUBI_CHECK
 // RUN: ALIVE_EXEC_CHECK
 
-// Freezing a poison pointer yields some pointer; the interpreter picks null.
+// Freezing a poison pointer yields some pointer; the interpreter picks address zero.
 // llubi and alive-exec pick some pointer as well; which one is theirs to choose.
-// In CTrees, freeze may choose any address without access rights. The default runner chooses null.
+// In CTrees, freeze may choose any address without access rights. The default runner chooses address zero.
 
 "builtin.module"() ({
   "llvm.func"() <{sym_name = "main", function_type = !llvm.func<!llvm.ptr ()>}> ({
@@ -15,6 +15,6 @@
   }) : () -> ()
 }) : () -> ()
 
-// CHECK: Program output: #[ptr(0, 0)]
+// CHECK: Program output: #[ptr(lost, 0)]
 // ALIVE_EXEC: Program output: #[ptr]
 // LLUBI: Program output: #[ptr]

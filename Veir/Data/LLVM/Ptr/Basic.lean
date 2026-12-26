@@ -36,8 +36,10 @@ refine to, or `none` if no value refines both (both are defined and their addres
 def glb? : Ptr → Ptr → Option Ptr
   | .poison, q => some q
   | p, .poison => some p
-  | .val a, .val b => if a = b then some (.val a)
-    else if a.address = b.address then some (.val a.wildcard) else none
+  | .val a, .val b => if a.address ≠ b.address then none
+    else if a.provenance = .lost then some (.val b)
+    else if b.provenance = .lost ∨ a = b then some (.val a)
+    else some (.val a.wildcard)
 
 instance : ToString Ptr where
   toString

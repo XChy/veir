@@ -39,6 +39,7 @@ import UnitTest.DataFlowFramework.SparseConstantPropagation
 import UnitTest.MemoryLayout
 import UnitTest.AllocaChoice
 import UnitTest.PointerOps
+import UnitTest.LostProvenance
 import UnitTest.DataLayout
 import UnitTest.RegisterStack
 import UnitTest.ResultsConform

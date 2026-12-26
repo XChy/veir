@@ -299,7 +299,7 @@ theorem zero_valid : Puddle.CTree.Pattern.Valid lowerZero := by
     · simp [puddle, IntegerAttr.ofInt, IntegerAttr.normalizeValue]
     · simp [puddle, Data.LLVM.Ptr.null, Data.Pointer.null, MemoryState.ptrFromInt, MemoryState.decode,
         IntegerAttr.ofInt, IntegerAttr.normalizeValue]
-      exact Or.inr rfl
+      exact ⟨rfl, Or.inr (Or.inr rfl)⟩
 
 theorem freeze_valid : Puddle.CTree.Pattern.Valid lowerIntegerFreeze := by
   simpToGMIRValid =>

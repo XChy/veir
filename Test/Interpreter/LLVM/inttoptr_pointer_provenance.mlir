@@ -5,7 +5,7 @@
 
 // The walk of `bitcast_pointer_provenance.mlir` through `llvm.ptrtoint` and
 // `llvm.inttoptr` instead of a bitcast. As an integer only carries an address,
-// the pointer it is cast back to has no provenance: it reaches whichever object
+// the pointer it is cast back to is a wildcard: it reaches whichever object
 // its address lies in at each access, and the walk back to `%p` reads 42.
 
 "builtin.module"() ({

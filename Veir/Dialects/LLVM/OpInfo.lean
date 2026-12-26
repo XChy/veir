@@ -2216,7 +2216,7 @@ def Llvm.interpretOp' (opType : Veir.Llvm) (properties : propertiesOf opType)
     let some scaled := indices.mapM (fun (idx, stride) => idx.map (· * (stride : Int)))
       | return (#[.addr .poison], mem, none)
     let addr := (ptr.address.toNat : Int) + offset + scaled.foldl (· + ·) 0
-    return (#[.addr (.val ⟨ptr.object, UInt64.ofInt addr⟩)], mem, none)
+    return (#[.addr (.val { ptr with address := UInt64.ofInt addr })], mem, none)
   | .freeze => do
     let [val] := operands.toList | none
     match val with
@@ -2225,7 +2225,7 @@ def Llvm.interpretOp' (opType : Veir.Llvm) (properties : propertiesOf opType)
     | .vec w xs => return (#[.vec w (xs.map (·.freeze))], mem, none)
     | .byte w val tags =>
         return (#[.byte w val.freeze tags], mem, none)
-    | .addr .poison => return (#[.addr LLVM.Ptr.null], mem, none)
+    | .addr .poison => return (#[.addr (.val (Pointer.lost 0))], mem, none)
     | .addr (.val p) => return (#[.addr (.val p)], mem, none)
     | _ => none
   | .bitcast => do

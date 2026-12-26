@@ -12,9 +12,10 @@ public section
 For a wildcard the witness must be the same for all intermediate addresses. -/
 def gepInBounds (mem : MemoryState) (p : Pointer) (lo hi : UInt64) : Bool :=
   let covers := fun (obj : MemoryObject) => obj.holds lo 0 && obj.holds hi 0
-  match p.object with
-  | some _ => (mem.getObject? p).any covers
-  | none => mem.objects.any covers
+  match p.provenance with
+  | .lost => false
+  | .object _ => (mem.getObject? p).any covers
+  | .wildcard => mem.objects.any covers
 
 /-- Evaluate the ordered index steps in the 64-bit pointer index type. Check
 both the accumulated offset and the address before either can wrap. -/
@@ -107,7 +108,7 @@ def assumeBundle (mem : MemoryState) (tag : String) (args : Array RuntimeValue) 
     let some a := mem.getObject? p | Interp.fail none
     let some b := mem.getObject? q | Interp.fail none
     if a.size = 0 || b.size = 0 then Interp.fail none
-    if p.object == q.object then Interp.ub none
+    if p.provenance == q.provenance then Interp.ub none
   | "nonnull", [.addr ptr] =>
     let .val p := ptr | Interp.ub none
     if p.address = 0 then Interp.ub none

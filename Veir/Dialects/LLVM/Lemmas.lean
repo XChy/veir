@@ -1,6 +1,8 @@
 module
 
 public import Veir.Interpreter.Basic
+import all Veir.Dialects.LLVM.PointerOps
+import all Veir.Interpreter.Memory
 
 public section
 
@@ -65,5 +67,24 @@ theorem Llvm.interpretOp'_load_eq_ok_iff {props : propertiesOf .load}
   case val p =>
     rw [Llvm.interpretOp'_load_val]
     grind
+
+/-- Supplying more provenance cannot invalidate a GEP bounds check. -/
+theorem Llvm.gepInBounds_of_refines {m : MemoryState} {p q : Data.Pointer} {lo hi : UInt64}
+    (h : p ⊒ q) (ok : gepInBounds m p lo hi) : gepInBounds m q lo hi := by
+  rcases p with ⟨s, a⟩
+  rcases q with ⟨t, b⟩
+  simp only [Data.Pointer.isRefinedBy_iff] at h
+  rcases h with ⟨rfl, rfl | rfl | rfl⟩
+  · simp [gepInBounds] at ok
+  · exact ok
+  · cases s with
+    | lost => simp [gepInBounds] at ok
+    | wildcard => exact ok
+    | object i =>
+      simp only [gepInBounds, MemoryState.getObject?] at ok ⊢
+      cases ho : m.objects[i]? with
+      | none => simp [ho] at ok
+      | some obj =>
+        exact Array.any_eq_true'.mpr ⟨obj, Array.mem_of_getElem? ho, by simpa [ho] using ok⟩
 
 end Veir

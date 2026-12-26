@@ -133,16 +133,11 @@ theorem Interp.isRefinedBy_refl_operationResult
 
 /-! ## Transitivity -/
 
-private theorem byte_eq_allPoison_of_refines {w : Nat} {x : LLVM.Byte w}
-    (h : x ⊒ LLVM.Byte.allPoison) : x = LLVM.Byte.allPoison :=
-  LLVM.Byte.isRefinedBy_antisymm h (LLVM.Byte.allPoison_isRefinedBy _)
-
 theorem RuntimeValue.isRefinedBy_trans {v₁ v₂ v₃ : RuntimeValue}
     (h12 : v₁ ⊒ v₂) (h23 : v₂ ⊒ v₃) : v₁ ⊒ v₃ := by
   cases v₁ <;>
     grind [RuntimeValue.isRefinedBy, LLVM.Int.isRefinedBy_trans,
-      cases RuntimeValue, LLVM.Byte.isRefinedBy_trans, LLVM.Float.isRefinedBy_trans,
-      byte_eq_allPoison_of_refines]
+      cases RuntimeValue, LLVM.Byte.isRefinedBy_trans, LLVM.Float.isRefinedBy_trans]
 
 theorem MemoryByte.isRefinedBy_trans {b1 b2 b3 : MemoryByte}
     (h12 : b1 ⊒ b2) (h23 : b2 ⊒ b3) : b1 ⊒ b3 := by
@@ -242,7 +237,7 @@ width, and the underlying byte value refines `v`.
 theorem RuntimeValue.byte_of_isRefinedBy {bw : Nat} {v : Data.LLVM.Byte bw} {tv : RuntimeValue}
     {tags : ByteProvenance} (h : RuntimeValue.byte bw v tags ⊒ tv) :
     ∃ t other, tv = RuntimeValue.byte bw t other ∧ v ⊒ t ∧
-      (tags = other ∨ v = LLVM.Byte.allPoison ∧ tags = #[]) := by
+      tags.isRefinedBy other := by
   cases tv <;> grind [RuntimeValue.isRefinedBy]
 
 /--
@@ -255,14 +250,11 @@ theorem RuntimeValue.float_of_isRefinedBy {ty : FloatType} {v : Data.LLVM.Float 
     ∃ t : Data.LLVM.Float ty.format, tv = RuntimeValue.float ty t ∧ v ⊒ t := by
   cases tv <;> grind [RuntimeValue.isRefinedBy]
 
-/--
-A non-poison pointer value is refined only by itself and by the pointer at its address that has
-no provenance.
--/
+/-- A defined pointer can only refine to a defined pointer with compatible provenance. -/
 theorem RuntimeValue.addr_val_isRefinedBy_iff {p : Data.Pointer} {tv : RuntimeValue} :
     RuntimeValue.addr (.val p) ⊒ tv ↔
-      tv = RuntimeValue.addr (.val p) ∨ tv = RuntimeValue.addr (.val p.wildcard) := by
-  cases tv <;> simp only [RuntimeValue.isRefinedBy, reduceCtorEq, or_self, RuntimeValue.addr.injEq]
+      ∃ q, tv = RuntimeValue.addr (.val q) ∧ p ⊒ q := by
+  cases tv <;> simp only [RuntimeValue.isRefinedBy, reduceCtorEq, RuntimeValue.addr.injEq, false_and, exists_false, iff_self]
   exact Data.LLVM.Ptr.val_isRefinedBy_iff
 
 /-- A non-poison integer value is refined only by itself. -/
@@ -443,10 +435,7 @@ theorem RuntimeValue.vecGlb?_greatest {w : Nat} {x y e : Array (LLVM.Int w)}
     if h : w = w' then ((x.cast h).glb? y).map (.int w') else none
   | .byte w x a, .byte w' y b =>
     if h : w = w' then
-      if a = b then ((x.cast h).glb? y).map (fun v => .byte w' v a)
-      else if x = Byte.allPoison ∧ a = #[] then some (.byte w' y b)
-      else if y = Byte.allPoison ∧ b = #[] then some (.byte w x a)
-      else none
+      (a.glb? b).bind fun tags => ((x.cast h).glb? y).map (fun v => .byte w' v tags)
     else none
   | .addr p, .addr q => (p.glb? q).map .addr
   | .vec w x, .vec w' y =>
@@ -472,14 +461,11 @@ theorem RuntimeValue.glb?_isRefinedBy {c d m : RuntimeValue} (h : c.glb? d = som
     split at h
     · next hw =>
       subst hw
-      split at h
-      case isFalse =>
-        split at h <;> (try split at h) <;> cases h <;> simp_all [RuntimeValue.isRefinedBy]
-      subst b
-      simp only [Byte.cast_self, Option.map_eq_some_iff] at h
-      obtain ⟨m, hm, rfl⟩ := h
+      simp only [Byte.cast_self, Option.bind_eq_some_iff, Option.map_eq_some_iff] at h
+      obtain ⟨tags, ht, m, hm, rfl⟩ := h
       obtain ⟨hx, hy⟩ := Byte.glb?_isRefinedBy hm
-      exact ⟨⟨rfl, by simpa using hx, .inl rfl⟩, ⟨rfl, by simpa using hy, .inl rfl⟩⟩
+      obtain ⟨ha, hb⟩ := ByteProvenance.glb?_refines ht
+      exact ⟨⟨rfl, by simpa using hx, ha⟩, ⟨rfl, by simpa using hy, hb⟩⟩
     · cases h
   case addr.addr p q =>
     obtain ⟨m, hm, rfl⟩ := Option.map_eq_some_iff.mp h
@@ -524,21 +510,9 @@ theorem RuntimeValue.glb?_greatest {c d e : RuntimeValue} (hc : c ⊒ e) (hd : d
   case byte.byte.byte w x a w' y b we z c =>
     obtain ⟨rfl, hx, ha⟩ := hc; obtain ⟨rfl, hy, hb⟩ := hd
     simp only [Byte.cast_self] at hx hy
-    by_cases hab : a = b
-    · subst b
-      obtain ⟨m, hm, hme⟩ := Byte.glb?_greatest hx hy
-      refine ⟨.byte _ m a, by simp [RuntimeValue.glb?, hm], rfl, by simpa using hme, ?_⟩
-      rcases ha with h | ⟨rfl, rfl⟩
-      · exact .inl h
-      rcases hb with h | ⟨rfl, _⟩
-      · exact .inl h
-      have h := Byte.isRefinedBy_refl (Byte.allPoison (w := w'))
-      obtain ⟨m', hm', h'⟩ := Byte.glb?_greatest h h
-      rw [hm] at hm'
-      cases hm'
-      exact .inr ⟨byte_eq_allPoison_of_refines h', rfl⟩
-    · simp only [RuntimeValue.glb?, ↓reduceDIte, hab, ↓reduceIte]
-      split <;> (try split) <;> simp_all [RuntimeValue.isRefinedBy] <;> grind
+    obtain ⟨m, hm, hme⟩ := Byte.glb?_greatest hx hy
+    obtain ⟨tags, ht, htc⟩ := ByteProvenance.glb?_greatest ha hb
+    exact ⟨.byte _ m tags, by simp [RuntimeValue.glb?, ht, hm], rfl, by simpa using hme, htc⟩
   case addr.addr.addr p q r =>
     obtain ⟨m, hm, hme⟩ := LLVM.Ptr.glb?_greatest hc hd
     exact ⟨.addr m, by simp [RuntimeValue.glb?, hm], hme⟩
@@ -573,8 +547,7 @@ theorem RuntimeValue.isRefinedBy_antisymm {c d : RuntimeValue} (h₁ : c ⊒ d) 
   case byte.byte w x a w' y b =>
     obtain ⟨rfl, h₁, ha⟩ := h₁; obtain ⟨_, h₂, hb⟩ := h₂
     simp only [Byte.cast_self] at h₁ h₂
-    rw [Byte.isRefinedBy_antisymm h₁ h₂]
-    grind
+    rw [Byte.isRefinedBy_antisymm h₁ h₂, ByteProvenance.antisymm ha hb]
   case addr.addr p q => rw [Data.LLVM.Ptr.isRefinedBy_antisymm h₁ h₂]
   case vec.vec w x w' y =>
     obtain ⟨rfl, hsize, h₁⟩ := h₁; obtain ⟨_, _, h₂⟩ := h₂

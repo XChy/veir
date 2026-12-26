@@ -15,13 +15,13 @@ namespace Veir
 structure PointerFragment where
   pointer : Data.Pointer
   index : Nat
-deriving DecidableEq, BEq
+deriving DecidableEq, BEq, ReflBEq, LawfulBEq
 
 /-- One optional tag per byte. An empty array represents untagged bits. -/
 abbrev ByteProvenance := Array (Option PointerFragment)
 
 def ByteProvenance.ofPtr : Data.LLVM.Ptr → ByteProvenance
-  | .poison => #[]
+  | .poison | .val ⟨.lost, _⟩ => #[]
   | .val p => Array.ofFn fun i : Fin 8 => some ⟨p, i.val⟩
 
 /-- Canonicalize untagged bytes so ordinary loads agree with integer bitcasts. -/

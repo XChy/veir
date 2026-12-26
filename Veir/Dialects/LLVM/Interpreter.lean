@@ -52,7 +52,7 @@ def Llvm.interpretOpCTree {EIn : Type} {E : EIn → Type}
     | .addr .poison =>
         let address : FreezeC (.mk 64) ← CTree.choose (FreezeCIn.mk 64)
         -- A frozen poison pointer has an arbitrary address but cannot be dereferenced.
-        let ptr := { Pointer.null with address := UInt64.ofBitVec address }
+        let ptr := Pointer.lost (UInt64.ofBitVec address)
         return (#[.addr (.val ptr)], mem, none)
     | .addr (.val p) => return (#[.addr (.val p)], mem, none)
     | _ => fail

@@ -7,7 +7,7 @@ namespace PointerOpsTest
 private def mem : MemoryState :=
   { MemoryState.empty with objects := #[⟨0, 0⟩, ⟨100, 4⟩, ⟨104, 4⟩] }
 
-private def p (addr : UInt64) : Pointer := ⟨some 1, addr⟩
+private def p (addr : UInt64) : Pointer := ⟨.object 1, addr⟩
 private def i8 : TypeAttr := IntegerType.signless 8
 private def dyn : Int := -2147483648
 
@@ -77,7 +77,7 @@ private def n (x : BitVec 64) := RuntimeValue.int 64 (.val x)
 #guard (Llvm.assumeBundle mem "range" #[n 2, n 40, n 2]).isUB
 #guard (Llvm.assumeBundle mem "range" #[n 0, n 0, n 0]).isUB
 #guard (Llvm.assumeBundle mem "separate_storage" #[ptr, .addr (.val (p 103))]).isUB
-#guard (Llvm.assumeBundle mem "separate_storage" #[ptr, .addr (.val ⟨some 2, 104⟩)]) matches .ok ()
+#guard (Llvm.assumeBundle mem "separate_storage" #[ptr, .addr (.val ⟨.object 2, 104⟩)]) matches .ok ()
 #guard (Llvm.assumeBundle mem "separate_storage" #[ptr, .addr (.val (p 103).wildcard)]).isFail
 
 -- Struct padding, vector stride and an all-zero offset with a nonzero index.
@@ -114,5 +114,17 @@ private def inObject (a : Int) : Bool := 100 ≤ a && a ≤ 104
 #guard (Llvm.assumeBundle mem "dereferenceable" #[ptr, n 4]) matches .ok ()
 #guard (Llvm.assumeBundle mem "dereferenceable" #[.addr LLVM.Ptr.null, n 0]) matches .ok ()
 #guard (Llvm.assumeBundle mem "dereferenceable" #[.addr LLVM.Ptr.null, n 1]).isUB
+
+
+-- A plain GEP can reach address zero without acquiring null provenance.
+-- A nonzero index into a zero-sized type still checks its base.
+#guard gep 0 (.lost 100) #[-100] == some (.val (.lost 0))
+#guard gep 3 (.lost 0) #[0] == some (.val (.lost 0))
+#guard gep 3 (.lost 0) #[1] #[] (LLVM.ArrayType.mk 0 i8.val) == some .poison
+#guard gep 3 (p 0) #[1] #[] (LLVM.ArrayType.mk 0 i8.val) == some .poison
+#guard gep 3 .null #[1] #[] (LLVM.ArrayType.mk 0 i8.val) == some (.val .null)
+#guard gep 3 (.lost 100) #[1] == some .poison
+#guard (mem.checkAccess (.lost 100) 0) matches .ok ()
+#guard (mem.checkAccess (.lost 100) 1).isUB
 
 end PointerOpsTest

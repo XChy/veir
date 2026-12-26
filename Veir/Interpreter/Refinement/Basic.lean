@@ -1,6 +1,7 @@
 module
 
 public import Veir.Interpreter.Basic
+public import Veir.Interpreter.Refinement.ByteProvenance
 public import Veir.Interpreter.CTreeInterpreter
 public import Veir.Dominance
 public import CTree.Sim
@@ -14,8 +15,8 @@ public section
 Defines when one program is *refined by* another across two `WfIRContext`s (which lets us
 relate a program to a rewritten or lowered version of it). Refinement is defined at three levels:
 
-* `RuntimeValue.isRefinedBy` relates two runtime values: integers refine via the `· ⊒ ·` ordering on
-  `LLVM.Int`, while other types of values must match exactly.
+* `RuntimeValue.isRefinedBy` relates two runtime values: each type uses its own refinement
+  relation, including provenance for pointers and byte values.
 * `FunctionOp.isRefinedBy` relates two function-like operations: interpreting the source
   with any arguments and memory is refined by interpreting the target.
   `OperationPtr.isRefinedByAsFunction` states the same for operation pointers.
@@ -39,7 +40,7 @@ def RuntimeValue.isRefinedBy (source target : RuntimeValue) : Prop :=
   match source, target with
   | .int bw s, .int bw' t => ∃ h : bw = bw', s.cast h ⊒ t
   | .byte bw s a, .byte bw' t b =>
-    ∃ h : bw = bw', s.cast h ⊒ t ∧ (a = b ∨ s = LLVM.Byte.allPoison ∧ a = #[])
+    ∃ h : bw = bw', s.cast h ⊒ t ∧ a.isRefinedBy b
   | .addr s, .addr t => s ⊒ t
   | .reg s, .reg t => s = t
   | .felt fieldType s, .felt fieldType' t => fieldType = fieldType' ∧ s = t
@@ -70,12 +71,12 @@ def RuntimeValue.arrayIsRefinedBy (source target : Array RuntimeValue) : Prop :=
 /--
 Refinement of a byte of memory: a poison bit of the source is refined by anything, a concrete
 bit by the same concrete bit. A fully poisoned byte carries no observable fragment.
-Otherwise the target must preserve the fragment as well as the defined bits.
+Otherwise any existing fragment must be preserved. Untagged bytes may gain a fragment.
 -/
 @[expose]
 def MemoryByte.isRefinedBy (source target : MemoryByte) : Prop :=
   source.poison ||| ((source.value ^^^ ~~~target.value) &&& ~~~target.poison) = 0xff ∧
-    (source.poison = 0xff ∨ source.fragment = target.fragment)
+    (source.poison = 0xff ∨ source.fragment = none ∨ source.fragment = target.fragment)
 
 @[inherit_doc] infix:50 " ⊒ " => MemoryByte.isRefinedBy
 

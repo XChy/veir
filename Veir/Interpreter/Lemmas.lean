@@ -42,10 +42,10 @@ variable {m : MemoryState} {base size : UInt64}
 
 /-- A placement issues the first unused object ID, regardless of address order. -/
 theorem place_fresh (m : MemoryState) (base size : UInt64) :
-    (m.place base size).2 = ⟨some m.objects.size, base⟩ ∧
+    (m.place base size).2 = ⟨.object m.objects.size, base⟩ ∧
     m.objects[m.objects.size]? = none ∧
     (m.place base size).1.getObject? (m.place base size).2 = some ⟨base, size.toNat⟩ := by
-  simp [place, getObject?, Array.getElem?_push]
+  simp [place, getObject?]
 
 theorem place_preserves_object {i : Nat} {obj : MemoryObject} (old : m.objects[i]? = some obj) :
     (m.place base size).1.objects[i]? = some obj := by
@@ -77,7 +77,7 @@ theorem place_preserves_access {p : Data.Pointer} {len : UInt64}
       · next obj found =>
           have keep : (m.place base size).1.getObject? p = some obj := by
             unfold getObject? at found ⊢
-            cases hp : p.object <;> simp [hp] at found ⊢
+            cases hp : p.provenance <;> simp [hp] at found ⊢
             exact place_preserves_object found
           simpa [hw, keep] using ok
       · cases ok

@@ -4,24 +4,34 @@ namespace Veir.Data
 
 public section
 
-/--
-  A pointer into interpreter memory: the object it may access and its
-  address. Its offset into the object is the address less the object's base.
-  A pointer without an object (`none`) may access any object that holds the bytes.
--/
+/-- Lost provenance grants no access, even at address zero. The null pointer
+has the provenance of object zero. A wildcard may access any covering object. -/
+inductive Provenance where
+  | lost
+  | object (id : Nat)
+  | wildcard
+deriving Inhabited, Repr, DecidableEq, Hashable
+
+/-- Refinement can supply a missing origin or widen one to a wildcard. -/
+def Provenance.isRefinedBy (s t : Provenance) : Prop :=
+  s = .lost ∨ s = t ∨ t = .wildcard
+
 structure Pointer where
-  object : Option Nat
+  provenance : Provenance
   address : UInt64
 deriving Inhabited, Repr, DecidableEq, Hashable
 
 namespace Pointer
 
 /-- The null pointer. -/
-def null : Pointer := ⟨some 0, 0⟩
+def null : Pointer := ⟨.object 0, 0⟩
+
+/-- Address bits recovered without a complete pointer representation. -/
+def lost (address : UInt64) : Pointer := ⟨.lost, address⟩
 
 /-- The pointer `i` bytes past `p`. -/
 def addBytes (p : Pointer) (i : Nat) : Pointer :=
-  ⟨p.object, p.address + i.toUInt64⟩
+  ⟨p.provenance, p.address + i.toUInt64⟩
 
 /-- Adding `a` and then `b` bytes adds `a + b` bytes, as the address wraps around. -/
 theorem addBytes_addBytes (p : Pointer) (a b : BitVec 64) :
@@ -30,8 +40,8 @@ theorem addBytes_addBytes (p : Pointer) (a b : BitVec 64) :
     UInt64.toNat_ofNat', BitVec.toNat_add]
   omega
 
-/-- The pointer at `p`'s address that has no provenance. -/
-def wildcard (p : Pointer) : Pointer := ⟨none, p.address⟩
+/-- The pointer at `p`'s address with unrestricted provenance. -/
+def wildcard (p : Pointer) : Pointer := ⟨.wildcard, p.address⟩
 
 @[simp, grind =]
 theorem wildcard_wildcard (p : Pointer) : p.wildcard.wildcard = p.wildcard := by
@@ -42,46 +52,34 @@ theorem wildcard_address (p : Pointer) : p.wildcard.address = p.address := by
   simp [wildcard]
 
 @[simp, grind =]
-theorem wildcard_object (p : Pointer) : p.wildcard.object = none := by
-  simp [wildcard]
+theorem wildcard_provenance (p : Pointer) : p.wildcard.provenance = .wildcard := by simp [wildcard]
 
-theorem mk_none_eq_wildcard (o : Option Nat) (a : UInt64) :
-    (⟨none, a⟩ : Pointer) = (⟨o, a⟩ : Pointer).wildcard := by
-  simp [wildcard]
-
-theorem wildcard_eq_iff {p q : Pointer} :
-    p.wildcard = q ↔ q.object = none ∧ q.address = p.address := by
-  rcases q with ⟨o, a⟩
-  simp [wildcard, eq_comm]
-
-/-- A pointer without provenance is not null. -/
 @[simp, grind .]
 theorem wildcard_ne_null (p : Pointer) : p.wildcard ≠ null := by
   simp [wildcard, null]
 
-/-- `p'` refines `p`: it is `p`, or the pointer at `p`'s address without provenance. -/
-def isRefinedBy (p p' : Pointer) : Prop := p' = p ∨ p' = p.wildcard
+/-- Refinement preserves the address and can increase access permissions. -/
+def isRefinedBy (p q : Pointer) : Prop :=
+  q.address = p.address ∧ p.provenance.isRefinedBy q.provenance
 
 @[inherit_doc] infix:50 " ⊒ " => Pointer.isRefinedBy
 
 @[simp, grind =]
-theorem isRefinedBy_iff {p p' : Pointer} : p ⊒ p' ↔ p' = p ∨ p' = p.wildcard := Iff.rfl
+theorem isRefinedBy_iff {p q : Pointer} : p ⊒ q ↔
+    q.address = p.address ∧
+      (p.provenance = .lost ∨ p.provenance = q.provenance ∨ q.provenance = .wildcard) := Iff.rfl
 
-/-- A refinement of a pointer has the same address as the pointer. -/
-theorem isRefinedBy.address_eq {p p' : Pointer} (h : p ⊒ p') : p'.address = p.address := by
-  rcases h with rfl | rfl <;> rfl
+theorem isRefinedBy.address_eq {p q : Pointer} (h : p ⊒ q) : q.address = p.address := h.1
 
-/-- The pointers `i` bytes past a pointer and past its refinement refine. -/
-theorem isRefinedBy.addBytes {p p' : Pointer} (h : p ⊒ p') (i : Nat) :
-    p.addBytes i ⊒ p'.addBytes i := by
-  rcases h with rfl | rfl
-  · exact Or.inl rfl
-  · exact Or.inr rfl
+theorem isRefinedBy.addBytes {p q : Pointer} (h : p ⊒ q) (i : Nat) :
+    p.addBytes i ⊒ q.addBytes i := by
+  exact ⟨congrArg (· + i.toUInt64) h.address_eq, h.2⟩
 
 instance : ToString Pointer where
-  toString p := match p.object with
-    | some object => s!"ptr({object}, {p.address})"
-    | none => s!"ptr(*, {p.address})"
+  toString p := match p.provenance with
+    | .lost => s!"ptr(lost, {p.address})"
+    | .object id => s!"ptr({id}, {p.address})"
+    | .wildcard => s!"ptr(*, {p.address})"
 
 end Pointer
 

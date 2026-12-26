@@ -37,7 +37,7 @@ private def top : UInt64 := 0xfffffffffffffff0
   let .ok (mem, p, q) := (pair 1).run (startAt top) | return false
   let .ok () := mem.checkAccess q 8 | return false
   return a.address < b.address && p.address == top && q.address == a.address &&
-    p.object == some 1 && q.object == some 2 &&
+    p.provenance == .object 1 && q.provenance == .object 2 &&
     (mem.checkAccess { p with address := q.address } 1).isUB
 
 #guard (pair (2 ^ 60)).run.isUB
@@ -73,7 +73,7 @@ example : ¬ gap.CanPlace 0x10000 8 := by decide
 /- The fallback must find the interior gap, preserving a stored pointer's
    address, provenance, and access through its original ID. -/
 #guard Id.run do
-  let p : Data.Pointer := ⟨some 2, 0x10000⟩
+  let p : Data.Pointer := ⟨.object 2, 0x10000⟩
   let .ok m := gap.llvmStore p (.addr (.val p)) | return false
   let none := m.bumpBase? 8 | return false
   let .ok (next, q) := m.alloc 8 | return false
@@ -82,7 +82,7 @@ example : ¬ gap.CanPlace 0x10000 8 := by decide
   let .val restored := next.ptrOfByte b (next.loadTags p.address 8) | return false
   let choice : AllocC ⟨m, 8, 16⟩ := defaultChoice (.inr ⟨m, 8, 16⟩)
   let some base := choice.val | return false
-  return q.address == 0x10010 && q.object == some 3 && base.val == q.address && restored == p
+  return q.address == 0x10010 && q.provenance == .object 3 && base.val == q.address && restored == p
 
 -- The first available byte is odd. Explicit alignment can be weaker or
 -- stronger than i64's preferred alignment. The stride must remain eight.

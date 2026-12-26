@@ -92,20 +92,22 @@ def MemoryState.arenaSize : UInt64 := 0x10000
 
 /-- Look up the allocation named by a pointer, independently of its current address. -/
 def MemoryState.getObject? (mem : MemoryState) (p : Pointer) : Option MemoryObject :=
-  p.object.bind (mem.objects[·]?)
+  match p.provenance with
+  | .object i => mem.objects[i]?
+  | .lost | .wildcard => none
 
 /--
   The pointer that the physical address `addr` denotes: one without an object, which may access
   any object that holds the bytes (see `checkAccess`).
 -/
 def MemoryState.decode (_mem : MemoryState) (addr : UInt64) : Pointer :=
-  ⟨none, addr⟩
+  ⟨.wildcard, addr⟩
 
 /-- The pointer to the start of the object of the global `symbol`, if the memory has it. -/
 def MemoryState.pointerToGlobal (mem : MemoryState) (symbol : ByteArray) : Option Pointer := do
   let i ← mem.globals[symbol]?
   let obj ← mem.objects[i]?
-  return ⟨some i, obj.base⟩
+  return ⟨.object i, obj.base⟩
 
 /-- The pointer to the global named by `ref`, if the memory has it. -/
 def MemoryState.pointerToGlobalRef (mem : MemoryState) (ref : FlatSymbolRefAttr) :
@@ -189,7 +191,7 @@ end MemoryState
 
 /-- Record a new object of `size` bytes at `base`, and return a pointer to its start. -/
 def MemoryState.place (mem : MemoryState) (base size : UInt64) : MemoryState × Pointer :=
-  ({ mem with objects := mem.objects.push ⟨base, size.toNat⟩ }, ⟨some mem.objects.size, base⟩)
+  ({ mem with objects := mem.objects.push ⟨base, size.toNat⟩ }, ⟨.object mem.objects.size, base⟩)
 
 /-! ## Deterministic allocation -/
 
@@ -367,8 +369,8 @@ def MemoryState.checkAccess (mem : MemoryState) (p : Pointer) (size : UInt64) : 
   -- An access of zero bytes is allowed at any offset, in bounds or not.
   if size = 0 then return ()
 
-  -- A pointer without provenance may access any object that holds the bytes.
-  if p.object.isNone then
+  -- A wildcard may access any object that holds the bytes.
+  if p.provenance = .wildcard then
     if mem.objects.any (·.holds p.address size.toNat) then return ()
     Interp.ub none
 
@@ -382,16 +384,15 @@ def MemoryState.checkAccess (mem : MemoryState) (p : Pointer) (size : UInt64) : 
 /-- An access that succeeds through a pointer succeeds through its wildcard. -/
 theorem MemoryState.checkAccess_wildcard_of_ok {mem : MemoryState} {p : Pointer} {size : UInt64}
     (h : mem.checkAccess p size = .ok ()) : mem.checkAccess p.wildcard size = .ok () := by
-  rcases p with ⟨_ | o, a⟩
-  · rwa [← Pointer.mk_none_eq_wildcard]
-  · rw [← Pointer.mk_none_eq_wildcard]
-    -- The object of the pointer is one that holds the bytes.
-    rcases hobj : mem.objects[o]? with _ | obj
+  rcases p with ⟨_ | o | _, a⟩
+  · by_cases h0 : size = 0 <;> simp_all [checkAccess, getObject?]
+  · rcases hobj : mem.objects[o]? with _ | obj
     · by_cases h0 : size = 0 <;> simp_all [MemoryState.checkAccess, MemoryState.getObject?]
     · have : obj.holds a size.toNat → mem.objects.any (·.holds a size.toNat) := fun h =>
         Array.any_eq_true'.mpr ⟨obj, Array.mem_of_getElem? hobj, h⟩
       by_cases h0 : size = 0 <;> by_cases hholds : obj.holds a size.toNat <;>
         simp_all [MemoryState.checkAccess, MemoryState.getObject?]
+  · exact h
 
 /-- A computation after an access check that succeeds through a pointer, and its wildcard. -/
 theorem MemoryState.bind_checkAccess_wildcard_of_ok {α : Type} {mem : MemoryState} {p : Pointer}
@@ -447,7 +448,7 @@ def MemoryState.ptrOfByte (_mem : MemoryState) (b : Data.LLVM.Byte 64)
   if let some (some first) := tags[0]? then
     let p := first.pointer
     if p.address == address && tags == ByteProvenance.ofPtr (.val p) then return .val p
-  return .val { Pointer.null with address }
+  return .val (Pointer.lost address)
 
 /-- Read tags after the corresponding load has checked the access. -/
 def MemoryState.loadTags (mem : MemoryState) (address : UInt64) (size : Nat) : ByteProvenance :=

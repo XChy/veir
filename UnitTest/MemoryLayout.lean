@@ -34,16 +34,16 @@ private def allocated (mem : MemoryState) (size : UInt64) : Option (MemoryState 
   let last : UInt64 := 0xffffffffffffffff
   let mem := { MemoryState.empty with objects :=
     #[⟨0, 0⟩, ⟨65536, 2 ^ 64⟩, ⟨1, 2 ^ 63⟩, ⟨last, 1⟩] }
-  let p : Data.Pointer := ⟨some 1, last⟩
+  let p : Data.Pointer := ⟨.object 1, last⟩
   return (mem.llvmStore p (.int 16 (.val 0x1234))).isUB &&
     (mem.checkAccess p.wildcard 2).isUB &&
-    (mem.checkAccess ⟨some 2, 1⟩ 1).isUB &&
-    (mem.checkAccess ⟨some 3, last⟩ 1).isUB
+    (mem.checkAccess ⟨.object 2, 1⟩ 1).isUB &&
+    (mem.checkAccess ⟨.object 3, last⟩ 1).isUB
 
 /- A missing object ID grants no access even at a valid address. -/
 #guard Id.run do
   let .ok (mem, p) := MemoryState.empty.alloc 1 | return false
-  let missing := { p with object := some mem.objects.size }
+  let missing := { p with provenance := .object mem.objects.size }
   let .ok () := mem.checkAccess missing 0 | return false
   return (mem.load missing 1).isUB && (mem.llvmStore missing (.int 8 (.val 1))).isUB
 
@@ -102,16 +102,16 @@ private def allocated (mem : MemoryState) (size : UInt64) : Option (MemoryState 
 /- One vector access must fit in one object, even for a wildcard pointer. -/
 #guard Id.run do
   let mem := { MemoryState.empty with objects := #[⟨0, 0⟩, ⟨65536, 4⟩, ⟨65540, 4⟩] }
-  let p : Data.Pointer := ⟨some 1, 65536⟩
+  let p : Data.Pointer := ⟨.object 1, 65536⟩
   let ty : TypeAttr := VectorType.mk #[2] (.integerType (IntegerType.signless 32)) #[]
   let v := RuntimeValue.vec 32 #[.val 1, .val 2]
-  return (p.lane 4 1).object == p.object && (mem.llvmLoad p ty).isUB &&
+  return (p.lane 4 1).provenance == p.provenance && (mem.llvmLoad p ty).isUB &&
     (mem.llvmLoad p.wildcard ty).isUB && (mem.llvmStore p v).isUB &&
     (mem.llvmStore p.wildcard v).isUB
 
 /- Reassembling intact bytes restores the pointer. Partial writes destroy tags. -/
 #guard Id.run do
-  let p : Data.Pointer := ⟨some 1, 65536⟩
+  let p : Data.Pointer := ⟨.object 1, 65536⟩
   let tags := ByteProvenance.ofPtr (.val p)
   let high := tags.bitextract 64 (.val 32) 32
   let low := tags.bitextract 64 (.val 0) 32

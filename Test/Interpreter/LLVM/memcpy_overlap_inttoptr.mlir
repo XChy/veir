@@ -4,7 +4,7 @@
 // RUN: ALIVE_EXEC_CHECK
 
 // `llvm.intr.memcpy` with partially overlapping ranges is UB, also when the
-// destination is cast from an integer and so has no provenance of its own.
+// destination is cast from an integer and so is a wildcard.
 //
 // alive-exec copies instead: its overlap check compares block ids, and the
 // pointer cast from an integer does not carry the block id of `%buf`.
